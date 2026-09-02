@@ -1,0 +1,4 @@
+interface:
+  display_name: "SiYuan Plugin Dev"
+  short_description: "Build, debug, and publish SiYuan frontend and kernel plugins"
+  default_prompt: "Use $siyuan-plugin-dev to create or modify this SiYuan Note plugin and keep it aligned with frontend Plugin APIs, kernel.js/JSON-RPC when used, plugin.json compatibility fields, lifecycle cleanup, and package.zip or bazaar release constraints."
