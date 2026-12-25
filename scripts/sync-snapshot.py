@@ -63,8 +63,13 @@ def run_git(args: list[str], cwd: Path | None, timeout: float) -> tuple[bool, st
     return True, proc.stdout.strip()
 
 
-def sparse_checkout_repo(repo: str, ref: str, paths: list[str], dest: Path, timeout: float) -> tuple[bool, str]:
-    url = f"https://github.com/{repo}.git"
+def sparse_checkout_repo(repo: str, ref: str, paths: list[str], dest: Path, timeout: float, git_mirror: str | None = None) -> tuple[bool, str]:
+    base = f"https://github.com/{repo}.git"
+    if git_mirror:
+        m = git_mirror.rstrip("/")
+        url = f"{m}/{repo}.git" if m.endswith("github.com") else f"{m}/{base}"
+    else:
+        url = base
     ok, msg = run_git(
         ["clone", "--depth", "1", "--branch", ref, "--filter=blob:none", "--no-checkout", url, str(dest)],
         cwd=None,
@@ -126,6 +131,7 @@ def sync_companion_files(
     existing_subdir: Path,
     tmp_clone: Path,
     timeout: float,
+    git_mirror: str | None = None,
 ) -> tuple[int, int, str]:
     """Sync a small set of official companion files (e.g. petal .d.ts or plugin-sample examples)."""
     copied = 0
@@ -139,7 +145,7 @@ def sync_companion_files(
         if ok and s:
             sha = s
     else:
-        ok, res = sparse_checkout_repo(repo, ref, files, tmp_clone, timeout)
+        ok, res = sparse_checkout_repo(repo, ref, files, tmp_clone, timeout, git_mirror)
         if not ok:
             print(f"warn: {label} sync failed ({res}); keeping existing files if present.", file=sys.stderr)
             if existing_subdir.is_dir():
@@ -172,6 +178,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip-petal", action="store_true", help="Skip syncing petal .d.ts files.")
     parser.add_argument("--skip-sample", action="store_true", help="Skip syncing official plugin-sample examples.")
     parser.add_argument("--timeout", type=float, default=90.0, help="Git operation timeout in seconds (default: 90).")
+    parser.add_argument("--git-mirror", default=os.environ.get("SIYUAN_GIT_MIRROR"), help="Optional mirror prefix for github.com clones.")
     parser.add_argument("--dry-run", action="store_true", help="Print plan without modifying assets/ or baseline.json.")
     return parser.parse_args()
 
@@ -220,7 +227,7 @@ def main() -> int:
                 siyuan_sha = sha
         else:
             siyuan_src = tmp_root / "siyuan-clone"
-            ok, res = sparse_checkout_repo(siyuan_repo, siyuan_ref, snap_cfg["siyuanPaths"], siyuan_src, args.timeout)
+            ok, res = sparse_checkout_repo(siyuan_repo, siyuan_ref, snap_cfg["siyuanPaths"], siyuan_src, args.timeout, args.git_mirror)
             if not ok:
                 print(f"error: {res}", file=sys.stderr)
                 print("existing snapshot was NOT modified.", file=sys.stderr)
@@ -254,6 +261,7 @@ def main() -> int:
                 target_dir / "petal",
                 tmp_root / "petal-clone",
                 args.timeout,
+                args.git_mirror,
             )
             petal_copied = c
             n_files += c
@@ -276,6 +284,7 @@ def main() -> int:
                 target_dir / "plugin-sample",
                 tmp_root / "sample-clone",
                 args.timeout,
+                args.git_mirror,
             )
             sample_copied = c
             n_files += c

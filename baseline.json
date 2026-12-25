@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "syncedAt": "2026-12-25",
   "siyuan": {
     "repo": "siyuan-note/siyuan",
@@ -28,12 +28,19 @@
   },
   "bazaar": {
     "repo": "siyuan-note/bazaar",
-    "commit": "09d3620de54b52fed66b6fc390f1c7983151e193",
-    "commitDate": "2026-12-25T12:15:17Z"
+    "rulesFile": "README.md",
+    "commit": "5fcd87577794bd4cf168aae3ba2e1bd6f9a89340",
+    "commitDate": "2026-12-23T06:08:56Z",
+    "readmeSha256": "28d0a3e8115e9b762fda935e01490d1881b02f2e289d3c38f37712c0cc8c4ba5"
   },
   "pluginKits": {
     "npmPackage": "@frostime/siyuan-plugin-kits",
     "npmVersion": "1.8.0"
+  },
+  "review": {
+    "pendingProseReview": false,
+    "lastAutoUpdateAt": "2026-12-25",
+    "lastReviewedAt": "2026-12-25"
   },
   "snapshot": {
     "path": "assets/siyuan-source",

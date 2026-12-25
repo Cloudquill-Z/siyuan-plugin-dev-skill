@@ -1,101 +1,82 @@
-# Freshness Checking And Live Upstream Verification
+# Freshness Checking, Unattended Auto-Update & Live Verification
 
-SiYuan releases frequently (often every 1–3 weeks) and changes plugin APIs, manifest fields, kernel sandbox capabilities, and bazaar rules quickly. Use this guide to verify whether the skill's static docs and local snapshot are current for your target SiYuan version, and how to fetch authoritative upstream facts when they are not.
+SiYuan releases frequently (often every 1–3 weeks). This skill stays accurate in **two complementary ways**:
+
+1. **Unattended scheduled auto-update (`scripts/auto-update.py`)**: keeps `assets/siyuan-source/`, `baseline.json`, deterministic [api-inventory.generated.md](api-inventory.generated.md), [upstream-delta.generated.md](upstream-delta.generated.md), and baseline banners updated automatically with **zero LLM tokens** when nothing changed, and only flags an optional LLM prose-polish pass when real API/rule changes land.
+2. **Silent on-demand freshness check (`scripts/check-freshness.py`)**: whenever an agent uses this skill for plugin work, it checks freshness silently without asking the user, and pulls live upstream evidence via `scripts/fetch-upstream.py` if a new release landed before the next scheduled sync.
 
 ## Source-Of-Truth Priority
 
-When sources disagree, follow this order (highest authority first):
+When sources disagree, trust them in this order:
 
-1. **Target runtime & installed SDK**: the user's actual target SiYuan version (e.g. `plugin.json.minAppVersion` or an authorized `/api/system/version` check) and the project's installed `node_modules/siyuan` (`siyuan.d.ts`, `kernel.d.ts`). Note: TypeScript declarations alone do not prove runtime availability on older `minAppVersion`.
-2. **Official upstream repositories at the target tag**:
-   - Runtime implementation: `siyuan-note/siyuan` (`app/src/plugin/`, `kernel/plugin/`, `kernel/bazaar/`, `docs/`)
-   - Type declarations & changelog: `siyuan-note/petal` (`siyuan.d.ts`, `kernel.d.ts`, `CHANGELOG.md`)
-   - Official samples & agent guidance: `siyuan-note/plugin-sample` (`src/index.ts`, `plugin.json`, `README.md`, `AGENTS.md`) and `siyuan-note/plugin-sample-vite-svelte`
-   - Marketplace rules: `siyuan-note/bazaar` (`README.md`, `deprecated.json`, `.github/workflows/`)
-3. **Bundled curated snapshot**: `assets/siyuan-source/` pinned to `baseline.json` (fast, zero-network, offline-safe).
-4. **This skill's `references/*.md` summaries**: curated guidance for rapid orientation.
-5. **Community guides and helper libraries** (`@frostime/siyuan-plugin-kits`, leolee guide): supplements only.
+1. **Target runtime & installed SDK**: target `plugin.json.minAppVersion`, authorized `/api/system/version`, and `<project>/node_modules/siyuan` (`siyuan.d.ts`, `kernel.d.ts`). Note: TypeScript declarations alone do not prove runtime support on older `minAppVersion`.
+2. **Official upstream repositories at target tag**: `siyuan-note/siyuan`, `siyuan-note/petal`, `siyuan-note/plugin-sample`, `siyuan-note/bazaar`.
+3. **Auto-synced local snapshot & inventory**: `assets/siyuan-source/` and [api-inventory.generated.md](api-inventory.generated.md) (pinned to [../baseline.json](../baseline.json)).
+4. **Curated prose guides**: `references/*.md`.
+5. **Community supplements**: `@frostime/siyuan-plugin-kits`, community blogs.
 
-## Step 1: Check Baseline Freshness
+## Mode A: Unattended Auto-Update Pipeline (`scripts/auto-update.py`)
 
-Run `scripts/check-freshness.py` (all paths resolve relative to the skill directory):
+Designed for cron or Orca Automations. Pure Python 3 stdlib, cwd-independent, exclusive file lock (`.git/siyuan-auto-update.lock`), refuses dirty worktrees, stages & self-validates before swapping, rolls back automatically on failure.
 
 ```bash
-# Quick upstream check against baseline.json
-python3 scripts/check-freshness.py
+# Fast read-only preflight (no git lock, no file writes)
+python3 scripts/auto-update.py --check-only
 
-# Include target plugin project inspection (plugin.json minAppVersion + installed siyuan SDK)
-python3 scripts/check-freshness.py --project /path/to/plugin-repo --check-ecosystem
+# Full unattended update with local git commit (default: does NOT push)
+python3 scripts/auto-update.py
 
-# Optional: query a running SiYuan instance ONLY when explicitly provided/authorized
-python3 scripts/check-freshness.py --siyuan-url http://127.0.0.1:6806
+# Full unattended update + push to both `origin` (Gitea) and `github` independently
+python3 scripts/auto-update.py --push --remotes origin,github
 
 # Machine-readable JSON output
-python3 scripts/check-freshness.py --json
+python3 scripts/auto-update.py --json
+
+# After an optional LLM prose-review pass edits SKILL.md / references/*.md:
+python3 scripts/auto-update.py --mark-reviewed --push
 ```
 
-Interpreting exit codes and status:
+### Exit Code Contract
 
-| Exit code | Status | Meaning & action |
+| Exit code | Status | Automation action |
 | --- | --- | --- |
-| `0` | `FRESH` | Upstream SiYuan matches `baseline.json` and covers target `minAppVersion`. Proceed with bundled snapshot & references. |
-| `1` | `STALE` | Upstream SiYuan, `plugin.json.minAppVersion`, installed `siyuan` SDK, or running SiYuan is newer than `baseline.json`. Run Step 2 before writing code that relies on potentially changed APIs. |
-| `2` | `DEGRADED` | Network/GitHub check was offline, timed out, or blocked. Follow the Offline / Degraded Fallback Playbook below. |
+| `0` | `NO_UPDATE` (or `REVIEWED`) | Nothing changed (or review completed); stop immediately with 0 LLM usage. |
+| `10` | `UPDATED` / `UPDATE_AVAILABLE` | Deterministic sync + API inventory + self-check + commit (+ push if `--push`) succeeded; no prose review needed. |
+| `11` | `UPDATED_NEEDS_LLM_REVIEW` | Deterministic sync + commit (+ push if `--push`) succeeded AND [upstream-delta.generated.md](upstream-delta.generated.md) contains semantic/API/rule changes; optionally wake an LLM to polish prose references and finish with `python3 scripts/auto-update.py --mark-reviewed --push`. |
+| `2` | `FAILED` / `DEGRADED` / `LOCKED` / `DIRTY_WORKTREE` / `PUSH_FAILED` | Report error; repo stays intact on update failure, and `--push` reports each remote independently. |
 
-## Step 2: Inspect Live Upstream Changes (When `STALE` Or Touching Fast-Moving Areas)
+### What Updates Automatically (0 LLM) vs What Uses LLM Review
 
-Never dump whole upstream repos into context. Fetch only the narrow slice you need:
+- **Automatic (deterministic Python)**:
+  - `assets/siyuan-source/` (curated SiYuan source + official built-in skill + Petal `.d.ts` + official `plugin-sample` examples)
+  - `baseline.json` (all 6 upstream versions/commits/hashes)
+  - `references/api-inventory.generated.md` (exact `API.ts` exports, `Plugin` public methods, `TEventBus` events, `plugin.json` fields, kernel sandbox globals, and kernel plugin routes)
+  - `references/upstream-delta.generated.md` (changed sources, deterministic added/removed API diff, filtered plugin release notes)
+  - `<!-- AUTO-BASELINE:START/END -->` blocks in `SKILL.md`, `README.md`, and `references/source-map.md`
+- **Optional LLM prose review (only on exit code `11`)**:
+  - Read `references/upstream-delta.generated.md` and update only the affected prose rules/tables in `SKILL.md` / `references/*.md` (e.g. new `minAppVersion` entries, breaking renames, new bazaar policies), then run `python3 scripts/auto-update.py --mark-reviewed --push`.
 
-```bash
-# 1. Read plugin-relevant release notes since the skill baseline (Upgrade notice, Abolishment, Development, API/plugin bullets)
-python3 scripts/fetch-upstream.py releases --since v3.9.1 --plugin-only
+## Mode B: Silent Interactive Freshness Check (`scripts/check-freshness.py`)
 
-# 2. See which plugin/kernel/bazaar/doc files actually changed between baseline and latest
-python3 scripts/fetch-upstream.py compare --base v3.9.1 --head latest
-
-# 3. Inspect a specific upstream file or line range at the target release tag
-python3 scripts/fetch-upstream.py file app/src/plugin/API.ts --repo siyuan --ref v3.9.2 --start-line 1 --end-line 120
-python3 scripts/fetch-upstream.py file siyuan.d.ts --repo petal --ref latest --start-line 1 --end-line 120
-python3 scripts/fetch-upstream.py file plugin.json --repo plugin-sample --ref main
-python3 scripts/fetch-upstream.py file README.md --repo bazaar --ref main --start-line 1 --end-line 100
-
-# 4. Search upstream code online (requires `gh auth login` or GITHUB_TOKEN)
-python3 scripts/fetch-upstream.py search "addTopBar" --repo siyuan --path-filter app/src/plugin
-```
-
-Also inspect these high-churn areas live whenever a task touches them and the baseline is behind:
-- `plugin.json` / publish / settings window / bazaar rules -> `siyuan-note/plugin-sample/README.md`, `siyuan-note/bazaar/README.md`, `siyuan-note/siyuan/kernel/bazaar/package.go`
-- Frontend API additions / renames / removals -> `siyuan-note/petal/CHANGELOG.md` and `siyuan-note/siyuan/app/src/plugin/API.ts` + `index.ts`
-- Kernel sandbox APIs -> `siyuan-note/petal/kernel.d.ts` and `siyuan-note/siyuan/kernel/plugin/sandbox.go`
-
-## Offline, Rate-Limit, And Slow-Network Fallbacks
-
-The scripts are designed never to hang or crash:
-
-- **GitHub API rate limit (60 req/hr anonymous)**: `check-freshness.py` automatically falls back from `gh api` -> `api.github.com` (with `GITHUB_TOKEN`/`GH_TOKEN` if set) -> `https://github.com/<repo>/releases/latest` HTTP redirect (zero API quota) -> `git ls-remote --tags` (zero API quota).
-- **Slow GitHub / mainland China networks**: pass `--raw-mirror <prefix>` or set `SIYUAN_RAW_MIRROR` for `fetch-upstream.py file`, or lower/raise `--timeout`.
-- **Completely offline or air-gapped**:
-  1. Run `python3 scripts/check-freshness.py --offline --project <dir>` to compare local `minAppVersion` and installed `node_modules/siyuan` against `baseline.json`.
-  2. Read `<project>/node_modules/siyuan/siyuan.d.ts` and `kernel.d.ts` directly for exact installed signatures.
-  3. Search the bundled local snapshot with `python3 scripts/search-siyuan-source.py <symbol>`.
-  4. If the user explicitly provides a local SiYuan installation or running kernel, check its `/api/system/version` (never touch a user's daily workspace without authorization).
-  5. State explicitly in your report which baseline version was used and that upstream could not be verified online.
-
-## Hybrid Snapshot Strategy (Why Both Local Snapshot And Live Tools Exist)
-
-- **Curated local snapshot (`assets/siyuan-source/`, ~3 MiB)**: keeps only high-signal, non-test plugin/kernel/bazaar/UI-token/Petal `.d.ts` files. This guarantees fast offline search, zero token waste on test suites or unrelated editor internals, and small repository size.
-- **Live upstream tools (`scripts/fetch-upstream.py`)**: cover everything outside the curated slice (such as deep Protyle internals) and any releases newer than `baseline.json`.
-- **Atomic refresh (`scripts/sync-snapshot.py`)**: when a maintainer (or an authorized agent updating this skill) wants to bump the skill to a newer SiYuan release:
+When an agent starts a SiYuan plugin task, run silently without asking the user:
 
 ```bash
-# Preview the sync plan without touching files
-python3 scripts/sync-snapshot.py --ref v3.9.2 --petal-ref v1.3.2 --dry-run
-
-# Atomically fetch via shallow sparse git (0 GitHub API quota), validate anchor files, swap assets/, update baseline.json
-python3 scripts/sync-snapshot.py --ref v3.9.2 --petal-ref v1.3.2
-
-# Or refresh from an already-cloned local SiYuan directory
-python3 scripts/sync-snapshot.py --local-siyuan /path/to/siyuan --ref v3.9.2 --petal-ref v1.3.2
+python3 scripts/check-freshness.py --project /path/to/plugin-repo
+python3 scripts/check-freshness.py --siyuan-url http://127.0.0.1:6806  # only when explicitly authorized
 ```
 
-After syncing the snapshot, review `fetch-upstream.py releases --since <old> --plugin-only` and update the affected `references/*.md` files and `SKILL.md` so documentation and snapshot stay aligned.
+- Exit `0` (`FRESH`): proceed with `references/api-inventory.generated.md` and topic references.
+- Exit `1` (`STALE`): inspect live changes with `scripts/fetch-upstream.py`:
+  ```bash
+  python3 scripts/fetch-upstream.py releases --since v3.9.1 --plugin-only
+  python3 scripts/fetch-upstream.py compare --repo petal --base v1.3.0 --head v1.3.1
+  python3 scripts/fetch-upstream.py file app/src/plugin/API.ts --repo siyuan --ref v3.9.2 --start-line 1 --end-line 120
+  ```
+  If the skill directory is writable and clean, you may also run `python3 scripts/auto-update.py` (without `--push`) to refresh local snapshot & inventory in place.
+- Exit `2` (`DEGRADED` / offline): fall back to `<project>/node_modules/siyuan`, `references/api-inventory.generated.md`, and `scripts/search-siyuan-source.py`, and note that online verification was unavailable.
+
+## Network Resilience (Rate Limits, Slow GitHub, Offline)
+
+- **Zero-API-quota fallbacks**: `auto-update.py` and `check-freshness.py` degrade from `gh api` -> GitHub REST (`GITHUB_TOKEN`/`GH_TOKEN`) -> `/releases/latest` HTTP redirect -> `git ls-remote` + raw `bazaar/README.md` SHA-256.
+- **China / restricted networks**: set `SIYUAN_GIT_MIRROR` (`--git-mirror`) for git clones/ls-remote and `SIYUAN_RAW_MIRROR` (`--raw-mirror`) for raw file fetches; tune `--timeout` / `--git-timeout`.
+- **Self-validation**: run `python3 scripts/generate-docs.py --check` at any time to verify snapshot anchors, markdown/script links, Python compilation, and search smoke tests.

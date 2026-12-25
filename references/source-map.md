@@ -21,11 +21,13 @@ If your target SiYuan version is newer than `baseline.json` or you need a file o
 ## Snapshot Version & Curation Policy
 
 The bundled curated snapshot under `assets/siyuan-source/` (~3.1 MiB, non-test files only) tracks:
+<!-- AUTO-BASELINE:START -->
 - `siyuan-note/siyuan` **v3.9.1** (`44355b2`, 2026-12-24) — including SiYuan's official built-in plugin skill (`kernel/util/builtin_skills/siyuan-plugin-development/`)
-- `siyuan-note/petal` **v1.3.1** (`984b1b3`, `siyuan` npm 1.3.1)
+- `siyuan-note/petal` **v1.3.1** (`984b1b3`, `siyuan` npm `1.3.1`)
 - `siyuan-note/plugin-sample` `main` (`6b9b46d`, 2026-12-20) — official `AGENTS.md`, `plugin.json`, `package.json`, `src/index.ts`, `src/kernel.ts`
+<!-- AUTO-BASELINE:END -->
 
-Exact pinned commits and path lists are stored in [../baseline.json](../baseline.json) and refreshed atomically with `scripts/sync-snapshot.py`.
+Exact pinned commits and path lists are stored in [../baseline.json](../baseline.json) and refreshed atomically with `scripts/auto-update.py` (or `scripts/sync-snapshot.py` for explicit tags).
 
 ## Included Source Areas
 

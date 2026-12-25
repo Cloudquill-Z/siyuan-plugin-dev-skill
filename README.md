@@ -4,16 +4,18 @@ An [Agent Skills](https://agentskills.io)-compatible skill for developing [SiYua
 
 ## Verified Baseline
 
-Machine-readable baseline metadata is stored in [`baseline.json`](baseline.json):
+Machine-readable baseline metadata is stored in [`baseline.json`](baseline.json) and synced automatically by `scripts/auto-update.py`:
 
+<!-- AUTO-BASELINE:START -->
 | Component | Baseline | Date |
 | --- | --- | --- |
 | `siyuan-note/siyuan` | **v3.9.1** (`44355b2`) | 2026-12-24 |
 | `siyuan-note/petal` (`siyuan` npm) | **v1.3.1** (`1.3.1`, `984b1b3`) | 2026-12-25 |
 | `siyuan-note/plugin-sample` | **v0.5.2** + `main` (`6b9b46d`, incl. `AGENTS.md`) | 2026-12-20 |
 | `siyuan-note/plugin-sample-vite-svelte` | **v0.5.0** + `main` (`1f5f90a`, incl. `AGENTS.md`) | 2026-12-21 |
-| `siyuan-note/bazaar` | `main` (`09d3620`) | 2026-12-25 |
-| `@frostime/siyuan-plugin-kits` | **1.8.0** | 2026-12-09 |
+| `siyuan-note/bazaar` (`README.md`) | `5fcd875` | 2026-12-23 |
+| `@frostime/siyuan-plugin-kits` | **1.8.0** | 2026-12-25 |
+<!-- AUTO-BASELINE:END -->
 
 ## What It Covers
 
@@ -33,44 +35,55 @@ baseline.json            # machine-readable version baseline + curated snapshot 
 agents/openai.yaml       # agent interface metadata
 references/              # topic deep-dives loaded on demand (low context cost)
 scripts/                 # pure Python stdlib tools (cwd-independent)
-  check-freshness.py     # compare baseline vs GitHub / npm / project / running SiYuan
+  auto-update.py         # unattended auto-update pipeline (preflight, atomic sync, doc gen, self-check, commit, optional --push)
+  generate-docs.py       # deterministic API inventory generator + baseline marker sync + link/script validator
+  check-freshness.py     # fast check comparing baseline vs GitHub / npm / project / running SiYuan
   fetch-upstream.py      # fetch release notes, compare diffs, or read upstream files live
   search-siyuan-source.py # search the curated local SiYuan & Petal snapshot
-  sync-snapshot.py       # atomically refresh assets/siyuan-source/ and baseline.json
+  sync-snapshot.py       # lower-level atomic snapshot sync for explicit tag overrides
 assets/siyuan-source/    # curated non-test snapshot of SiYuan + built-in skill + Petal .d.ts + official plugin-sample (~3.1 MiB)
 ```
 
-## Dynamic Update & Maintenance Usage
+## Unattended Auto-Update & Usage
 
-All scripts use only the Python 3 standard library and resolve paths relative to the skill directory:
+All scripts use only the Python 3 standard library and resolve paths relative to the skill directory (any working directory works):
 
 ```bash
-# 1. Check whether this skill's baseline is fresh (optionally inspect a plugin repo or running SiYuan)
-python3 scripts/check-freshness.py
-python3 scripts/check-freshness.py --project /path/to/my-plugin --check-ecosystem
-python3 scripts/check-freshness.py --siyuan-url http://127.0.0.1:6806
-python3 scripts/check-freshness.py --offline   # air-gapped / offline check
+# 0. Unattended auto-update (ideal for cron / Orca Automation; 0 LLM tokens when up to date)
+python3 scripts/auto-update.py --check-only              # fast preflight: 0=NO_UPDATE, 10=UPDATE_AVAILABLE, 2=DEGRADED
+python3 scripts/auto-update.py                           # auto-sync snapshot + generated API inventory + self-check + local commit
+python3 scripts/auto-update.py --push                    # same + push to both `origin` (Gitea) and `github` independently
+python3 scripts/auto-update.py --mark-reviewed --push    # after optional LLM prose review on exit 11
 
-# 2. When STALE, inspect plugin-relevant release notes, changed files, or live upstream files
+# 1. Interactive freshness check (run silently by agents before coding)
+python3 scripts/check-freshness.py --project /path/to/my-plugin
+python3 scripts/check-freshness.py --siyuan-url http://127.0.0.1:6806
+python3 scripts/check-freshness.py --offline
+
+# 2. On-demand live upstream inspection
 python3 scripts/fetch-upstream.py releases --since v3.9.1 --plugin-only
-python3 scripts/fetch-upstream.py compare --base v3.9.1 --head latest
+python3 scripts/fetch-upstream.py compare --repo petal --base v1.3.0 --head v1.3.1
 python3 scripts/fetch-upstream.py file app/src/plugin/API.ts --repo siyuan --ref v3.9.1 --start-line 1 --end-line 120
-python3 scripts/fetch-upstream.py file siyuan.d.ts --repo petal --ref v1.3.1 --start-line 1 --end-line 80
 
 # 3. Search the curated local snapshot offline
 python3 scripts/search-siyuan-source.py openColorPicker
 python3 scripts/search-siyuan-source.py "siyuan.crypto" --glob "*.go"
-
-# 4. Maintainer refresh: atomically sync assets/siyuan-source/ and baseline.json to a new tag
-python3 scripts/sync-snapshot.py --ref v3.9.2 --petal-ref v1.3.2 --dry-run
-python3 scripts/sync-snapshot.py --ref v3.9.2 --petal-ref v1.3.2
 ```
+
+### Exit Codes For `scripts/auto-update.py`
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | `NO_UPDATE` — upstream matches `baseline.json`; 0 files touched, 0 commits, no LLM needed |
+| `10` | `UPDATED` (or `UPDATE_AVAILABLE` in `--check-only`) — deterministic sync + self-check + commit (and `--push` if set) succeeded; no prose review needed |
+| `11` | `UPDATED_NEEDS_LLM_REVIEW` — deterministic sync + self-check + commit (and `--push` if set) succeeded, AND `references/upstream-delta.generated.md` flags semantic/API/rule changes for an optional LLM prose-polish pass |
+| `2` | `FAILED` / `DEGRADED` / `LOCKED` / `DIRTY_WORKTREE` / `PUSH_FAILED` — repo untouched on update failure; per-remote push failures reported independently |
 
 ### Graceful Degradation (Rate Limits, Offline, Slow GitHub)
 
-- `check-freshness.py` tries `gh api` (high quota) -> GitHub REST API (`GITHUB_TOKEN` if set) -> `github.com/<repo>/releases/latest` redirect (zero API quota) -> `git ls-remote --tags` (zero API quota).
-- `fetch-upstream.py file` supports `--raw-mirror` or `SIYUAN_RAW_MIRROR` for slow/restricted networks.
-- Every network call uses strict timeouts and degrades cleanly without crashing; when offline, agents fall back to `node_modules/siyuan` in the target project plus `scripts/search-siyuan-source.py`.
+- `auto-update.py` and `check-freshness.py` fall back cleanly: `gh api` -> GitHub REST API -> `/releases/latest` redirect (0 API quota) -> `git ls-remote` (0 API quota) and `raw.githubusercontent.com` SHA-256 for `bazaar/README.md`.
+- Supports `--git-mirror` / `SIYUAN_GIT_MIRROR` and `--raw-mirror` / `SIYUAN_RAW_MIRROR` for slow/restricted networks.
+- Uses an exclusive file lock (`.git/siyuan-auto-update.lock`), refuses to overwrite a dirty git tree, stages & validates before swapping, and rolls back automatically on error.
 
 ## License
 

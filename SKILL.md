@@ -9,17 +9,20 @@ description: Use when creating, modifying, debugging, packaging, or publishing S
 
 Build SiYuan Note plugins against the platform's real constraints instead of inventing a generic web-app workflow. Treat the official frontend `Plugin` API, kernel-side `kernel.js` runtime, official `siyuan` (`petal`) declarations, official samples, and manifest/package requirements as the baseline; use community guides and `@frostime/siyuan-plugin-kits` only as accelerators.
 
-Baseline metadata lives in [baseline.json](baseline.json) (currently SiYuan **v3.9.1**, `siyuan` SDK **1.3.1**, `plugin-sample` **v0.5.2+**, `bazaar` **2026-12-25**). Because SiYuan iterates rapidly, never blindly trust static summaries when targeting a newer SiYuan version or touching fast-moving APIs.
+<!-- AUTO-BASELINE:START -->
+Baseline metadata lives in [baseline.json](baseline.json) (currently SiYuan **v3.9.1**, `siyuan` SDK **1.3.1**, `plugin-sample` **v0.5.2**/`6b9b46d`, `bazaar` rules `5fcd875`, synced **2026-12-25**).
+<!-- AUTO-BASELINE:END -->
+Because SiYuan iterates rapidly, never blindly trust static summaries when targeting a newer SiYuan version or touching fast-moving APIs.
 
 ## Workflow
 
-1. **Check version baseline & freshness before designing or coding**:
-   - Inspect the target project's `plugin.json` (`minAppVersion`) and `package.json` (`siyuan` version) if working on an existing plugin, and confirm the target SiYuan version and supported frontends.
-   - Run `python3 scripts/check-freshness.py [--project <dir>] [--siyuan-url <url>]` when targeting the latest SiYuan, when `minAppVersion` exceeds [baseline.json](baseline.json), or when using fast-moving areas (agent/MCP, flashcards, publish service, settings windows, kernel sandbox, bazaar rules).
-   - If `STALE` (upstream, target `minAppVersion`, or running SiYuan is newer than baseline), read [references/freshness-and-verification.md](references/freshness-and-verification.md) and inspect live changes first with `scripts/fetch-upstream.py releases --plugin-only` / `compare` / `file`.
-   - If `DEGRADED` / offline, verify against the project's installed `node_modules/siyuan` declarations and the bundled snapshot via `scripts/search-siyuan-source.py`, and note that online upstream verification was unavailable.
+0. **Mandatory silent freshness check (do NOT wait for or ask the user)**:
+   - Immediately on triggering this skill for coding, debugging, or review, run `python3 scripts/check-freshness.py [--project <dir>] [--siyuan-url <url>]` silently before proposing APIs or writing code.
+   - **If `STALE` (exit 1)**: do **not** ask permission to verify. Immediately read `references/upstream-delta.generated.md` (if present), inspect live upstream changes with `scripts/fetch-upstream.py releases --plugin-only` / `file`, and check the project's installed `node_modules/siyuan`. If this skill's directory is writable and clean (and you want the full updated local snapshot/API inventory), you may run `python3 scripts/auto-update.py --no-commit` or `python3 scripts/auto-update.py` (never pass `--push` unless explicitly authorized). Always code against the latest verified upstream APIs, not stale memory.
+   - **If `DEGRADED` / offline (exit 2)**: proceed using the project's `node_modules/siyuan`, auto-generated [references/api-inventory.generated.md](references/api-inventory.generated.md), and `scripts/search-siyuan-source.py`, and briefly state that online freshness could not be verified.
+   - **If `FRESH` (exit 0)**: proceed directly using [references/api-inventory.generated.md](references/api-inventory.generated.md) and the topic references below.
 
-2. **Classify the request before touching code**:
+1. **Classify the request before touching code**:
    - New plugin scaffold (keep the source repo outside all SiYuan workspaces; test in an unsynced disposable workspace)
    - Feature or bugfix in an existing plugin
    - UI addition, settings, or independent desktop settings window (`settingsWindow` / `openInWindow`)
@@ -61,7 +64,8 @@ Baseline metadata lives in [baseline.json](baseline.json) (currently SiYuan **v3
 
 | Task | Read first | Verify next |
 | --- | --- | --- |
-| Version drift / newer SiYuan | [references/freshness-and-verification.md](references/freshness-and-verification.md) | `scripts/check-freshness.py`, `scripts/fetch-upstream.py` |
+| Exact exported APIs / events / routes | [references/api-inventory.generated.md](references/api-inventory.generated.md) | auto-synced from SiYuan & Petal source |
+| Version drift / auto-update / newer SiYuan | [references/freshness-and-verification.md](references/freshness-and-verification.md) | `scripts/check-freshness.py`, `scripts/auto-update.py`, `scripts/fetch-upstream.py` |
 | New plugin or lifecycle | [references/startup-lifecycle.md](references/startup-lifecycle.md) | `plugin.json`, entry file, `minAppVersion`, teardown budget |
 | UI, pickers, dialogs, compact mode | [references/ui-patterns.md](references/ui-patterns.md) | native pickers/dialogs, `--b3-*` / `--b3-ui-*`, mobile sheets |
 | Native behavior or official parity | [references/official-feature-patterns.md](references/official-feature-patterns.md) and [references/source-map.md](references/source-map.md) | `scripts/search-siyuan-source.py` before inventing patterns |
@@ -107,7 +111,9 @@ export default class MyPlugin extends Plugin {
 
 ## Reference Map
 
-- [references/freshness-and-verification.md](references/freshness-and-verification.md) — anti-staleness protocol, checking newer SiYuan releases, live upstream lookups, offline fallbacks, and refreshing the local snapshot.
+- [references/api-inventory.generated.md](references/api-inventory.generated.md) — auto-generated exact inventory of frontend `siyuan` exports, `Plugin` methods, `TEventBus` events, `plugin.json` fields, kernel sandbox globals, and kernel plugin routes (refreshed automatically by `scripts/auto-update.py`).
+- [references/upstream-delta.generated.md](references/upstream-delta.generated.md) — latest upstream version diff and semantic prose-review handoff (populated automatically when `scripts/auto-update.py` detects upstream changes).
+- [references/freshness-and-verification.md](references/freshness-and-verification.md) — unattended auto-update pipeline, silent freshness checks, live upstream lookups, offline fallbacks, and cron/automation integration.
 - [references/startup-lifecycle.md](references/startup-lifecycle.md) — scaffolding, entry points, lifecycle sequencing, `onDataChanged`, independent settings windows, commands, custom tab history, flashcards, and frontend API surface.
 - [references/source-map.md](references/source-map.md) — locating curated SiYuan & Petal source files and using `scripts/search-siyuan-source.py`.
 - [references/official-feature-patterns.md](references/official-feature-patterns.md) — mirroring official settings, menus, dialogs, pickers, dock/tab, Protyle, publish service, API contracts, and kernel patterns.
