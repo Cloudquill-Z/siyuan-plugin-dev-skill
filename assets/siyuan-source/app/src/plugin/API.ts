@@ -1,7 +1,12 @@
-import {confirmDialog} from "../dialog/confirmDialog";
+import {confirmDialog, createDesktopConfirmDialog, type IConfirmDialogOptions} from "../dialog/confirmDialog";
+import {openMobileSheetDialog, resolveMobileSheetOptions, type MobileSheetOptions} from "../dialog/adaptiveDialog";
+import {openColorPicker} from "../colorPicker";
+import {openDatePicker} from "../datePicker";
 import {Plugin} from "./index";
 import {hideMessage, showMessage} from "../dialog/message";
 import {Dialog} from "../dialog";
+import {flashcardTabQuery, type IFlashcardTabOptions} from "../card/flashcardTab";
+import {openPluginInputDialog} from "../dialog/inputDialog";
 import {fetchGet, fetchPost, fetchSyncPost} from "../util/fetch";
 import {getBackend, getFrontend} from "../util/functions";
 /// #if !MOBILE
@@ -25,22 +30,25 @@ import {getAllModels, getAllTabs} from "../layout/getAll";
 import {exportLayout} from "../layout/util";
 /// #endif
 import {getAllEditor} from "../layout/getAll";
-import {openSetting} from "../config";
+import {openPluginSetting} from "../config";
 import {openAttr, openFileAttr} from "../menus/commonMenuItem";
 import {globalCommand} from "../boot/globalEvent/command/global";
-import {saveScroll} from "../protyle/scroll/saveScroll";
+import {saveMobileLayout} from "../mobile/util/saveLayout";
 import {hasClosestByClassName} from "../protyle/util/hasClosest";
 import type {MobileFiles} from "../mobile/dock/MobileFiles";
 import type {Files} from "../layout/dock/Files";
 import {ProtyleMethod} from "./ProtyleMethod";
 import {openEmojiPanel} from "../emoji";
+import {openAssetPicker} from "../asset/picker";
 import {adjustEditorFontSize, setEditorFontSize} from "../util/editorFontSize";
+import {insertEditorContent, IInsertContentOptions} from "./insertContent";
+import {openDocTreeMenu} from "./openDocTreeMenu";
 /// #if !MOBILE
 import {isDockPanelVisible, toggleDockPanel} from "../layout/dock/panel";
 /// #endif
 
-let openTab;
-let openWindow;
+let openTab: (options: any) => any;
+let openWindow: (options: any) => void;
 /// #if MOBILE
 openTab = () => {
     // TODO: Mobile
@@ -96,11 +104,7 @@ openTab = (options: {
         path: string,
     },
     search?: Config.IUILayoutTabSearchConfig
-    card?: {
-        type: TCardType,
-        id?: string, //  cardType 为 all 时不传，否则传文档或笔记本 id
-        title?: string //  cardType 为 all 时不传，否则传文档或笔记本名称
-    },
+    card?: IFlashcardTabOptions,
     custom?: {
         title: string,
         icon: string,
@@ -174,6 +178,7 @@ openTab = (options: {
         });
     }
     if (options.card) {
+        const query = flashcardTabQuery(options.card);
         return openFile({
             app: options.app,
             keepCursor: options.keepCursor,
@@ -185,6 +190,12 @@ openTab = (options: {
                 title: window.siyuan.languages.spaceRepetition,
                 data: {
                     cardType: options.card.type,
+                    review: {
+                        reviewMode: options.card.reviewMode || "normal",
+                        reviewSetIDs: options.card.reviewSetIDs,
+                        cardIDs: options.card.cardIDs ? Array.from(new Set(options.card.cardIDs)) : undefined,
+                        query,
+                    },
                     id: options.card.id || "",
                     title: options.card.title,
                 },
@@ -222,14 +233,13 @@ const openAttributePanel = (options: {
 
 const saveLayout = (cb: () => void) => {
     /// #if MOBILE
-    if (window.siyuan.mobile.editor) {
-        const result = saveScroll(window.siyuan.mobile.editor.protyle);
-        if (cb && result instanceof Promise) {
-            result.then(() => {
-                cb();
-            });
+    void saveMobileLayout().then((saved) => {
+        if (saved) {
+            cb?.();
+        } else {
+            showMessage(window.siyuan.languages.mobileLayoutSaveError, 6000, "error");
         }
-    }
+    });
     /// #else
     exportLayout({cb, errorExit: false});
     /// #endif
@@ -285,6 +295,19 @@ const getActiveEditor = (wndActive = true) => {
     return editor;
 };
 
+const insertContent = (options: IInsertContentOptions) => {
+    if (options?.editor) {
+        return insertEditorContent(options, []);
+    }
+    let editors: Protyle[];
+    /// #if MOBILE
+    editors = [window.siyuan.mobile.popEditor, window.siyuan.mobile.editor].filter(Boolean);
+    /// #else
+    editors = getAllModels().editor.map(model => model.editor);
+    /// #endif
+    return insertEditorContent(options, editors);
+};
+
 export const expandDocTree = async (options: {
     id: string,
     isSetCurrent?: boolean
@@ -297,19 +320,17 @@ export const expandDocTree = async (options: {
         }
     });
     let liElement: HTMLElement;
-    let notebookId = options.id;
     const file = getModelByDockType("file") as MobileFiles | Files;
     if (typeof options.isSetCurrent === "undefined") {
         options.isSetCurrent = true;
     }
     if (isNotebook) {
-        liElement = file.element.querySelector(`.b3-list[data-url="${options.id}"]`)?.firstElementChild as HTMLElement;
+        liElement = await file.selectItem(options.id, "/", undefined, undefined, options.isSetCurrent);
     } else {
         const response = await fetchSyncPost("/api/block/getBlockInfo", {id: options.id});
-        if (response.code === -1) {
+        if (response.code !== 0 || response.data.publishAccessRequired) {
             return;
         }
-        notebookId = response.data.box;
         liElement = await file.selectItem(response.data.box, response.data.path, undefined, undefined, options.isSetCurrent);
     }
     if (!liElement) {
@@ -318,11 +339,10 @@ export const expandDocTree = async (options: {
     if (options.isSetCurrent || typeof options.isSetCurrent === "undefined") {
         file.setCurrent(liElement);
     }
-    const toggleElement = liElement.querySelector(".b3-list-item__arrow");
-    if (toggleElement.classList.contains("b3-list-item__arrow--open")) {
-        return;
+    const item = file.docTree.getItemFromElement(liElement);
+    if (item) {
+        await file.docTree.toggle(item.occurrenceKey, true);
     }
-    file.getLeaf(liElement, notebookId);
 };
 
 const openEmoji = (options: {
@@ -393,9 +413,33 @@ const isBottomDockVisible = () => {
     /// #endif
 };
 
-export const API = {
+type PluginConfirmDialogOptions = Pick<IConfirmDialogOptions,
+    "title" | "text" | "confirm" | "cancel" | "isDelete" | "extraAction" | "confirmLabel" | "cancelLabel"
+> & {mobileSheet?: boolean | MobileSheetOptions};
+
+function confirmForPlugin(options: PluginConfirmDialogOptions): Dialog;
+function confirmForPlugin(title: string, text: string, confirmCallback?: (dialog?: Dialog) => void,
+    cancelCallback?: (dialog: Dialog) => void, isDelete?: boolean,
+    extraAction?: {label: string, callback: () => void}, confirmLabel?: string): Dialog;
+function confirmForPlugin(title: string | PluginConfirmDialogOptions, text?: string,
+    confirmCallback?: (dialog?: Dialog) => void, cancelCallback?: (dialog: Dialog) => void, isDelete = false,
+    extraAction?: {label: string, callback: () => void}, confirmLabel?: string): Dialog {
+    if (typeof title === "object" && title !== null) {
+        const mobileSheet = resolveMobileSheetOptions(title.mobileSheet);
+        const options = {...title, mobileSheet};
+        return mobileSheet ? confirmDialog(options) : createDesktopConfirmDialog(options);
+    }
+    return createDesktopConfirmDialog({
+        title: typeof title === "string" ? title : "", text,
+        confirm: confirmCallback, cancel: cancelCallback, isDelete, extraAction, confirmLabel,
+    });
+}
+
+const createAPI = () => ({
+    openColorPicker,
+    openDatePicker,
     adaptHotkey: updateHotkeyTip,
-    confirm: confirmDialog,
+    confirm: confirmForPlugin,
     Constants,
     showMessage,
     hideMessage,
@@ -416,6 +460,8 @@ export const API = {
     ProtyleMethod,
     Plugin,
     Dialog,
+    openMobileSheetDialog,
+    openInputDialog: openPluginInputDialog,
     Menu,
     Setting,
     getAllEditor,
@@ -426,17 +472,30 @@ export const API = {
     getAllTabs,
     /// #endif
     getActiveEditor,
+    insertContent,
     platformUtils,
-    openSetting,
+    openSetting: openPluginSetting,
     openAttributePanel,
     saveLayout,
     globalCommand,
     expandDocTree,
+    openDocTreeMenu,
     openEmoji,
+    openAssetPicker,
     toggleLeftDock,
     toggleRightDock,
     toggleBottomDock,
     isLeftDockVisible,
     isRightDockVisible,
     isBottomDockVisible,
+});
+
+let api: ReturnType<typeof createAPI>;
+
+export const getAPI = () => {
+    // 在插件首次请求接口时初始化，避免循环依赖读取尚未初始化的模块成员。
+    if (!api) {
+        api = createAPI();
+    }
+    return api;
 };

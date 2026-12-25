@@ -1,6 +1,6 @@
 import {bindPasswordIconaToggle} from "../render/fragments";
 import {getAtPath} from "../util/dotPath";
-import {normalizeNumberInputValue, snapRangeValue, syncRangeRowValue} from "./domIO";
+import {getRangeValueLabel, normalizeNumberInputValue, snapRangeValue, syncRangeRowValue} from "./domIO";
 
 type SelectOption = {
     value: number | string;
@@ -29,14 +29,16 @@ type RangeControl = ControlBase & {
     min: number;
     max: number;
     step: number;
+    includeZero?: boolean;
 };
 type SelectControl = ControlBase & {
     kind: "select";
     options: SelectOption[];
 };
-export type StringControl = ControlBase & {kind: "text"};
+export type StringControl = ControlBase & {kind: "text"; spellcheck?: boolean};
 type TextBlockControl = ControlBase & {
     kind: "textBlock";
+    spellcheck?: boolean;
     mode: "input-text" | "input-password" | "textarea";
 };
 
@@ -133,11 +135,12 @@ export const controlNumber = (
 
 export const controlRange = (
     id: string,
-    options: {min: number; max: number; step: number; readConfig?: () => number},
+    options: {min: number; max: number; step: number; includeZero?: boolean; readConfig?: () => number},
 ): RangeControl => {
-    const {min, max, step, readConfig} = options;
+    const {min, max, step, includeZero, readConfig} = options;
     const readConfigSnapped = () => {
-        const raw = readConfig?.() ?? coerceNumber(readConfigAt(id), min);
+        const raw = readConfig?.() ?? coerceNumber(readConfigAt(id), includeZero ? 0 : min);
+        if (includeZero && raw === 0) return 0;
         return snapRangeValue(raw, min, max, step);
     };
     return {
@@ -146,13 +149,16 @@ export const controlRange = (
         min,
         max,
         step,
+        includeZero,
         readConfig: readConfigSnapped,
         readValue: (el) => {
             const synced = syncRangeRowValue(el);
             if (synced !== undefined) {
                 return synced;
             }
-            const n = normalizeNumberInputValue(el as HTMLInputElement);
+            const input = el as HTMLInputElement;
+            if (includeZero && getRangeValueLabel(input) === "0") return 0;
+            const n = normalizeNumberInputValue(input);
             return snapRangeValue(Number.isNaN(n) ? min : n, min, max, step);
         },
     };
@@ -171,11 +177,12 @@ export const controlSelect = (
 
 export const controlString = (
     id: string,
-    options?: {readConfig?: () => string; fallback?: string},
+    options?: {readConfig?: () => string; fallback?: string; spellcheck?: boolean},
 ): StringControl => {
     const fallback = options?.fallback ?? "";
     return {
         kind: "text",
+        spellcheck: options?.spellcheck,
         id,
         readConfig: () => options?.readConfig?.() ?? coerceString(readConfigAt(id), fallback),
         readValue: (el) => (el as HTMLInputElement | HTMLTextAreaElement).value,
@@ -186,6 +193,7 @@ export const controlTextBlock = (
     id: string,
     options: {
         mode: "input-text" | "input-password" | "textarea";
+        spellcheck?: boolean;
         readConfig?: () => string;
         fallback?: string;
     },
@@ -193,6 +201,7 @@ export const controlTextBlock = (
     const fallback = options.fallback ?? "";
     return {
         kind: "textBlock",
+        spellcheck: options.spellcheck,
         id,
         mode: options.mode,
         readConfig: () => options.readConfig?.() ?? coerceString(readConfigAt(id), fallback),

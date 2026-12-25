@@ -1,85 +1,90 @@
 ---
 name: siyuan-plugin-dev
-description: Use when creating, modifying, debugging, packaging, or publishing SiYuan Note plugins, including frontend Plugin API work, kernel.js kernel plugins, JSON-RPC bridges, agent capabilities, custom block renderers, editor breadcrumb buttons, startup appearances, plugin.json compatibility fields, native UI surfaces, @frostime/siyuan-plugin-kits helpers, package.zip releases, and bazaar listing requirements.
+description: Use when creating, modifying, debugging, packaging, or publishing SiYuan Note plugins, including frontend Plugin API work, kernel.js kernel plugins, JSON-RPC bridges, Web Crypto and Web APIs in kernel sandbox, agent capabilities, custom block renderers, editor breadcrumb and toolbar buttons, independent settings windows, publish service snapshots, built-in color/date/asset/doc-tree pickers, custom tab navigation history, flashcard v2 extensions, startup appearances, plugin.json compatibility fields, native UI surfaces, @frostime/siyuan-plugin-kits helpers, package.zip releases, and bazaar listing requirements.
 ---
 
 # Siyuan Plugin Dev
 
 ## Overview
 
-Build SiYuan Note plugins against the platform's real constraints instead of inventing a generic web-app workflow. Treat the official frontend `Plugin` API, kernel-side `kernel.js` runtime, official samples, and manifest/package requirements as the baseline; use community guides and `@frostime/siyuan-plugin-kits` only as accelerators.
+Build SiYuan Note plugins against the platform's real constraints instead of inventing a generic web-app workflow. Treat the official frontend `Plugin` API, kernel-side `kernel.js` runtime, official `siyuan` (`petal`) declarations, official samples, and manifest/package requirements as the baseline; use community guides and `@frostime/siyuan-plugin-kits` only as accelerators.
+
+Baseline metadata lives in [baseline.json](baseline.json) (currently SiYuan **v3.9.1**, `siyuan` SDK **1.3.1**, `plugin-sample` **v0.5.2+**, `bazaar` **2026-12-25**). Because SiYuan iterates rapidly, never blindly trust static summaries when targeting a newer SiYuan version or touching fast-moving APIs.
 
 ## Workflow
 
-1. Classify the request before touching code:
-   - New plugin scaffold
+1. **Check version baseline & freshness before designing or coding**:
+   - Inspect the target project's `plugin.json` (`minAppVersion`) and `package.json` (`siyuan` version) if working on an existing plugin, and confirm the target SiYuan version and supported frontends.
+   - Run `python3 scripts/check-freshness.py [--project <dir>] [--siyuan-url <url>]` when targeting the latest SiYuan, when `minAppVersion` exceeds [baseline.json](baseline.json), or when using fast-moving areas (agent/MCP, flashcards, publish service, settings windows, kernel sandbox, bazaar rules).
+   - If `STALE` (upstream, target `minAppVersion`, or running SiYuan is newer than baseline), read [references/freshness-and-verification.md](references/freshness-and-verification.md) and inspect live changes first with `scripts/fetch-upstream.py releases --plugin-only` / `compare` / `file`.
+   - If `DEGRADED` / offline, verify against the project's installed `node_modules/siyuan` declarations and the bundled snapshot via `scripts/search-siyuan-source.py`, and note that online upstream verification was unavailable.
+
+2. **Classify the request before touching code**:
+   - New plugin scaffold (keep the source repo outside all SiYuan workspaces; test in an unsynced disposable workspace)
    - Feature or bugfix in an existing plugin
-   - UI addition or settings work
-   - Kernel plugin, JSON-RPC, agent capability, storage watcher, or private route work
-   - Frontend/kernel bridge work
+   - UI addition, settings, or independent desktop settings window (`settingsWindow` / `openInWindow`)
+   - Publishing service support (`publish.resources` / `publish.data` / `loadPublishData` / `savePublishData`)
+   - Kernel plugin, JSON-RPC, Web Crypto / Web APIs, agent capability, storage watcher, or private route work
    - Packaging, release, or bazaar readiness
-   - API or lifecycle lookup
+   - API, lifecycle, or native behavior lookup
 
-2. Read local context first. For existing plugins, open these files before proposing changes:
-   - `plugin.json`
-   - `package.json`
+3. **Read local context first**. For existing plugins, open these files before proposing changes:
+   - `plugin.json` and `package.json` (note Node >= 24 / pnpm 11 in modern samples)
    - `src/index.ts` or the actual plugin entry file
-   - `kernel.js` or kernel-plugin source if `plugin.json` has `kernels`
+   - `kernel.js` / `src/kernel.ts` if `plugin.json` has `kernels`
    - build config (`vite.config.*`, `webpack.config.*`, scripts)
-   - i18n files and any existing settings/storage code
-   - When matching native SiYuan behavior, read [references/source-map.md](references/source-map.md) and inspect the bundled official source snapshot.
+   - `src/i18n/*` and existing settings/storage code
+   - When matching native SiYuan behavior, read [references/source-map.md](references/source-map.md) and search the bundled snapshot (`scripts/search-siyuan-source.py`).
 
-3. Pick the lightest valid foundation:
-   - Prefer the official `plugin-sample` when compatibility and API parity matter most.
-   - Prefer `plugin-sample-vite-svelte` when the user explicitly wants a faster DX, live rebuilds, symlink-based development, or Svelte UI.
-   - Add a kernel plugin only when the feature needs long-running kernel-side work, authenticated local HTTP/WebSocket/SSE handling, agent capability registration, storage watching, or a frontend-to-kernel JSON-RPC bridge.
-   - Add `@frostime/siyuan-plugin-kits` only when it clearly removes boilerplate for settings, dialogs, plugin instance access, style injection, or common helpers.
+4. **Reuse official examples and pick the lightest valid foundation (do not reinvent the wheel)**:
+   - Reuse official, CI-tested examples directly from `assets/siyuan-source/plugin-sample/` (`src/index.ts`, `src/kernel.ts`, `plugin.json`, `AGENTS.md`) or fetch live via `scripts/fetch-upstream.py file <path> --repo plugin-sample` instead of rewriting boilerplate from memory.
+   - Prefer `siyuan-note/plugin-sample` (Webpack + TS + `AGENTS.md`) when compatibility and API parity matter most.
+   - Prefer `siyuan-note/plugin-sample-vite-svelte` (Vite 8 + Svelte 5 + `AGENTS.md`) or `siyuan-note/plugin-sample-vite-vue` (Vite + Vue 3) when the user wants faster DX, live rebuilds, symlink dev flow, or Svelte/Vue UI.
+   - Note: SiYuan v3.8.7+ also ships an official built-in skill (`assets/siyuan-source/kernel/util/builtin_skills/siyuan-plugin-development/`) tailored to SiYuan's *internal* AI agent (plain CommonJS frontend JS only, using SiYuan's internal `question`/`bazaar.*` tools). Reuse its official verification discipline (`references/verification.md`) and official `plugin-sample/AGENTS.md` directly rather than reinventing them; this skill (`siyuan-plugin-dev`) extends them for external coding agents covering TypeScript/Vite, `kernel.js`, `settingsWindow`, `publish`, and `bazaar` releases.
+   - Add a kernel plugin (`kernel.js`) only when the feature needs long-running kernel-side work, authenticated local HTTP/WebSocket/SSE handling, kernel-side agent capabilities, storage watching, or a frontend-to-kernel JSON-RPC bridge.
+   - Add `@frostime/siyuan-plugin-kits` only when it clearly removes boilerplate beyond what stock SiYuan APIs already cover.
 
-4. Implement against SiYuan-specific rules:
-   - Frontend plugin entry classes must extend `Plugin`.
-   - Put frontend startup registration in `onload()`.
-   - Put cleanup of listeners, timers, observers, injected DOM, and transient state in `onunload()`.
-   - Put `addTopBar()`, `addStatusBar()`, and other layout-dependent work in `onLayoutReady()`.
-   - Use `this.kernel.rpc.call`, `notify`, `batch`, `bind`, and `unbind` only when a running kernel plugin exists for the same plugin name.
-   - Prefer native-feeling UI mount points such as top bar, status bar, settings, dock, and tab instead of ad hoc overlays.
-   - Prefer theme-aware styling with `--b3-*` variables and existing utility classes before custom CSS.
+5. **Implement against SiYuan-specific rules**:
+   - Frontend entry classes extend `Plugin`. Put startup registration in `onload()`, layout-dependent UI (`addTopBar`, `addStatusBar`, docks, tabs) in `onLayoutReady()`, and cleanup (listeners, timers, observers, injected DOM, `this.kernel.rpc.bind`) in `onunload()`.
+   - Remember teardown hooks share one five-second removal budget; make `onunload`/`uninstall` idempotent and persist critical data on action rather than at teardown.
+   - Never edit workspace files with Node.js `fs` or Electron; use kernel `/api/*` endpoints and plugin storage helpers.
+   - Prefer native UI surfaces and built-in pickers/dialogs (`openColorPicker`, `openDatePicker`, `openAssetPicker`, `openDocTreeMenu`, `openInputDialog`, `openMobileSheetDialog`, `confirm`, `Menu.toggle`, `insertContent`) over hand-rolled overlays.
+   - Style with `--b3-*` / `--b3-ui-*` variables and native classes (`b3-button`, `b3-label config-item`, `fn__*`); check both light/dark themes and desktop compact density (`:root[data-ui-density="compact"]`).
+   - Do not split document `hpath` on `/` assuming titles have no slashes (SiYuan v3.8.9+ allows `/` in document titles); use block/doc IDs and kernel APIs.
 
-5. Validate packaging and release assumptions before claiming success:
-   - `plugin.json` fields are coherent with the repository and target environments.
-   - `backends`, `frontends`, and `kernels` match the APIs actually used.
-   - required package files exist or are intentionally out of scope
-   - the build/package emits `index.js`, `index.css`, `kernel.js` when used, and a releasable `package.zip` when release work is requested
-   - release steps match GitHub Releases and, for a first publish, bazaar onboarding
+6. **Validate packaging, verification evidence, and release assumptions before claiming success**:
+   - `plugin.json` fields (`name`, `version`, `minAppVersion`, `backends`, `frontends`, `kernels`, `settingsWindow`, `publish`, `bootAppearances`) match the APIs actually used.
+   - Build emits `index.js`, `index.css`, `kernel.js` only when `kernels` is used (frontend-only archives must NOT ship stale `kernel.js`), and a clean `package.zip`.
+   - Follow the official verification record discipline (`assets/siyuan-source/kernel/util/builtin_skills/siyuan-plugin-development/references/verification.md`): report actual status (`passed` / `failed` / `unverified` / `not applicable`) separately for source code, static checks, build, ZIP packaging, simulated tests, installation, activation, frontend loading (Electron vs browser separately), and functional execution. Never treat a successful build or mocked test as runtime verification inside SiYuan.
 
 ## Quick Reference
 
 | Task | Read first | Verify next |
 | --- | --- | --- |
-| New plugin | [references/startup-lifecycle.md](references/startup-lifecycle.md) | `plugin.json`, entry file, build output |
-| Existing plugin change | `plugin.json`, entry file, build config | lifecycle placement, UI mount point, storage |
-| UI work | [references/ui-patterns.md](references/ui-patterns.md) | theme variables, native classes, cleanup |
-| Native behavior or official feature parity | [references/official-feature-patterns.md](references/official-feature-patterns.md) and [references/source-map.md](references/source-map.md) | search official source before inventing patterns |
-| Kernel plugin or RPC work | [references/kernel-plugins.md](references/kernel-plugins.md) | `kernels`, `kernel.js`, RPC names, cleanup |
-| Manifest/package work | [references/manifest-packaging.md](references/manifest-packaging.md) | required fields, BCP 47 locales, env targets, package contents |
-| Startup appearance | [references/startup-appearances.md](references/startup-appearances.md) | `bootAppearances`, `boot.json` validation, package contents |
-| Optional helper adoption | [references/plugin-kits.md](references/plugin-kits.md) | dependency tradeoff, import pattern |
-| Publish/bazaar | [references/publish-bazaar.md](references/publish-bazaar.md) | version, release asset, bazaar steps |
+| Version drift / newer SiYuan | [references/freshness-and-verification.md](references/freshness-and-verification.md) | `scripts/check-freshness.py`, `scripts/fetch-upstream.py` |
+| New plugin or lifecycle | [references/startup-lifecycle.md](references/startup-lifecycle.md) | `plugin.json`, entry file, `minAppVersion`, teardown budget |
+| UI, pickers, dialogs, compact mode | [references/ui-patterns.md](references/ui-patterns.md) | native pickers/dialogs, `--b3-*` / `--b3-ui-*`, mobile sheets |
+| Native behavior or official parity | [references/official-feature-patterns.md](references/official-feature-patterns.md) and [references/source-map.md](references/source-map.md) | `scripts/search-siyuan-source.py` before inventing patterns |
+| Kernel plugin, RPC, Web APIs, Crypto | [references/kernel-plugins.md](references/kernel-plugins.md) | `kernels`, `kernel.js`, Goja limits, RPC/cookie/sandbox rules |
+| Manifest, publish service, packaging | [references/manifest-packaging.md](references/manifest-packaging.md) | BCP 47 locales, `settingsWindow`, `publish`, `package.zip` |
+| Startup appearance | [references/startup-appearances.md](references/startup-appearances.md) | `bootAppearances`, `boot.json` limits, package contents |
+| Optional helper adoption | [references/plugin-kits.md](references/plugin-kits.md) | stock API overlap vs `siyuan-plugin-kits` v1.8.0+ |
+| Publish / GitHub Release / Bazaar | [references/publish-bazaar.md](references/publish-bazaar.md) | `plugins.txt`, authorization, automerge, `deprecated.json` |
 
 ## Decision Rules
 
-- Prefer official docs and official sample code over community summaries.
-- For feature parity with SiYuan's own UI or editor behavior, search the bundled source snapshot before inventing abstractions.
-- Treat the leolee guide as a UI and practice supplement, not the canonical source of truth for lifecycle or manifest semantics.
-- Do not invent unsupported `plugin.json` fields or undocumented Plugin API methods.
-- Do not assume a frontend plugin can access Node/Electron directly; use SiYuan APIs and gate frontend/backend compatibility explicitly.
+- Prefer official runtime source (`siyuan-note/siyuan`), official types (`siyuan-note/petal`), and official sample code (`plugin-sample`) over community summaries or memory.
+- Do not infer runtime support from TypeScript declarations alone — always cross-check `minAppVersion` and target frontends.
+- Treat `Lute`, `Custom`, `Tab`, `Model`, and `EventBus` as type-only exports from `siyuan` (not runtime constructors).
 - Do not add a kernel plugin just to call ordinary `/api/*` endpoints from the frontend.
-- Do not assume Svelte, Vite, or `@frostime/siyuan-plugin-kits` is already in the project.
-- Do not ship a custom-looking interface when native SiYuan classes and variables would integrate better.
-- Do not claim bazaar readiness without checking required files and the release artifact.
+- Do not fall back to private `loadData()` when `loadPublishData()` fails (403/404) in publish mode.
+- Do not declare deprecation fields in `plugin.json` (bazaar manages deprecation centrally in `deprecated.json`).
+- Do not touch a user's daily SiYuan workspace or link a plugin repo into it without explicit authorization; deliver `package.zip` for manual testing in a separate unsynced workspace.
+- Do not assume Svelte, Vite, or `@frostime/siyuan-plugin-kits` is already installed.
 
 ## Minimal Entry Pattern
 
-Use this when a request needs a bare plugin entry skeleton and the repo does not already define one:
+Use this when a request needs a bare frontend plugin entry skeleton:
 
 ```ts
 import "./index.scss";
@@ -91,7 +96,7 @@ export default class MyPlugin extends Plugin {
   }
 
   onunload() {
-    // Remove listeners, timers, observers, or injected DOM here.
+    // Remove listeners, timers, observers, injected DOM, and kernel RPC bindings here.
   }
 
   onLayoutReady() {
@@ -102,26 +107,25 @@ export default class MyPlugin extends Plugin {
 
 ## Reference Map
 
-- Read [references/startup-lifecycle.md](references/startup-lifecycle.md) for scaffolding, entry points, lifecycle hooks, and template choice.
-- Read [references/source-map.md](references/source-map.md) to locate bundled official SiYuan source files and use `scripts/search-siyuan-source.py`.
-- Read [references/official-feature-patterns.md](references/official-feature-patterns.md) before implementing settings, menus, dialogs, dock/tab, Protyle, API, or kernel features that should mirror official behavior.
-- Read [references/kernel-plugins.md](references/kernel-plugins.md) for `kernel.js`, JSON-RPC, agent capabilities, private routes, kernel storage, and frontend bridges.
-- Read [references/manifest-packaging.md](references/manifest-packaging.md) for `plugin.json`, environment targeting, and release artifact contents.
-- Read [references/ui-patterns.md](references/ui-patterns.md) for native UI integration and common Plugin API surfaces.
-- Read [references/plugin-kits.md](references/plugin-kits.md) before adding `@frostime/siyuan-plugin-kits`.
-- Read [references/publish-bazaar.md](references/publish-bazaar.md) when the task includes versioning, GitHub Releases, or first-time bazaar submission.
-- Read [references/startup-appearances.md](references/startup-appearances.md) when the task includes a custom startup screen (`bootAppearances` / `boot.json`).
+- [references/freshness-and-verification.md](references/freshness-and-verification.md) — anti-staleness protocol, checking newer SiYuan releases, live upstream lookups, offline fallbacks, and refreshing the local snapshot.
+- [references/startup-lifecycle.md](references/startup-lifecycle.md) — scaffolding, entry points, lifecycle sequencing, `onDataChanged`, independent settings windows, commands, custom tab history, flashcards, and frontend API surface.
+- [references/source-map.md](references/source-map.md) — locating curated SiYuan & Petal source files and using `scripts/search-siyuan-source.py`.
+- [references/official-feature-patterns.md](references/official-feature-patterns.md) — mirroring official settings, menus, dialogs, pickers, dock/tab, Protyle, publish service, API contracts, and kernel patterns.
+- [references/kernel-plugins.md](references/kernel-plugins.md) — `kernel.js`, Goja sandbox Web APIs & Web Crypto, ECMAScript limits, JSON-RPC, agent capabilities, private routes, storage, and frontend bridges.
+- [references/manifest-packaging.md](references/manifest-packaging.md) — `plugin.json` schema, feature-to-`minAppVersion` map, `settingsWindow`, `publish`, environment targeting, and `package.zip` checks.
+- [references/ui-patterns.md](references/ui-patterns.md) — native UI surfaces, built-in pickers/dialogs, mobile bottom sheets, `--b3-*` / `--b3-ui-*` compact mode variables, and styling rules.
+- [references/plugin-kits.md](references/plugin-kits.md) — when to adopt `@frostime/siyuan-plugin-kits` (v1.8.0+) vs stock SiYuan APIs.
+- [references/publish-bazaar.md](references/publish-bazaar.md) — GitHub Releases, `siyuan-note/bazaar` `plugins.txt` rules, author authorization, automerge, maintainer transfer, and `deprecated.json`.
+- [references/startup-appearances.md](references/startup-appearances.md) — custom startup screens (`bootAppearances` / `boot.json`).
 
 ## Common Mistakes
 
-- Treating a SiYuan plugin like a generic SPA and ignoring `Plugin` lifecycle hooks.
-- Building a custom UI or editor behavior without checking the official source patterns bundled with this skill.
-- Putting `addTopBar()`, `addStatusBar()`, docks, or layout-sensitive DOM work in `onload()` when it should wait for `onLayoutReady()`.
-- Relying on teardown hooks to finish long async work; disable/reload/uninstall share a five-second removal budget, after which hooks keep running detached.
-- Using the removed kernel `siyuan.mcp.registerTool()` or frontend `addAgentAction()` APIs instead of `siyuan.agent.registerCapability()` / `addAgentCapability()`.
+- Blindly trusting static docs when the target SiYuan version or `minAppVersion` is newer than [baseline.json](baseline.json).
+- Using removed or renamed APIs: `Protyle.updateTransaction` (removed in v3.8.8 → use `updateTransactionElement`), desktop main menu ID `barWorkspace` (renamed in v3.8.12 → use `barMainMenu`), `siyuan.mcp.registerTool()` / `addAgentAction()` (removed → use `siyuan.agent.registerCapability()` / `addAgentCapability()`).
+- Putting `addTopBar()`, `addStatusBar()`, docks, or layout-sensitive DOM work in `onload()` instead of `onLayoutReady()`, or assuming they return elements inside an independent settings window (`settingsWindow: true`).
+- Calling `loadData()` in `onDataChanged()` without clearing `delete this.data[storageName]` first (stale cache fallback on deleted files), or assuming `loadPublishData()` falls back to private storage.
+- Using unsupported Goja features in `kernel.js` (`Intl`, `for await...of`, `WeakRef`, `\p{L}` Unicode property escapes, `Promise.withResolvers`, BYOB streams) or assuming `siyuan.logger.*` returns a Promise.
 - Using legacy `zh_CN`/`en_US` locale keys or filenames instead of BCP 47 tags (`zh-CN`, `README.zh-CN.md`).
-- Forgetting that kernel plugins require `plugin.json.kernels` plus `kernel.js`, and are skipped when incompatible or marketplace trust/plugins are disabled.
-- Binding kernel RPC methods without unbinding/clearing lifecycle-sensitive state or documenting frontend method names.
-- Editing UI without checking native class names, theme variables, and mobile/desktop frontend targets.
-- Updating code without synchronizing `plugin.json` version, `minAppVersion`, or supported `frontends`/`backends`/`kernels`.
-- Recommending `@frostime/siyuan-plugin-kits` for tasks that only need the stock Plugin API.
+- Leaving a stale `kernel.js` in `dist/` or `package.zip` for a frontend-only plugin, or omitting `plugin.json.kernels` when a kernel plugin is needed.
+- Splitting document `hpath` on `/` (breaks on v3.8.9+ titles containing `/`), or sending >32 MiB JSON bodies to kernel APIs (v3.8.11+ contract limit).
+- Recommending `@frostime/siyuan-plugin-kits` solely for dialogs/pickers that stock SiYuan (`openInputDialog`, `openColorPicker`, `openDatePicker`, `openAssetPicker`, `openDocTreeMenu`) already provides.

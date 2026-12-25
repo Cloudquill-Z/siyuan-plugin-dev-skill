@@ -1,18 +1,6 @@
-// SiYuan - From thought to insight, with agents
+// SiYuan - https://github.com/siyuan-note/siyuan
 // Copyright (c) 2020-present, b3log.org
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 package server
 
@@ -30,20 +18,22 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/88250/gulu"
-	"github.com/emersion/go-webdav/caldav"
-	"github.com/emersion/go-webdav/carddav"
-	"github.com/gin-contrib/gzip"
+	"github.com/88250/lute/ast"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/mssola/useragent"
 	"github.com/olahol/melody"
 	"github.com/siyuan-note/logging"
 	"github.com/siyuan-note/siyuan/kernel/api"
+	"github.com/siyuan-note/siyuan/kernel/apicontract"
 	"github.com/siyuan-note/siyuan/kernel/av"
 	"github.com/siyuan-note/siyuan/kernel/cmd"
 	"github.com/siyuan-note/siyuan/kernel/heif"
@@ -51,6 +41,7 @@ import (
 	mcpclient "github.com/siyuan-note/siyuan/kernel/mcp/client"
 	"github.com/siyuan-note/siyuan/kernel/model"
 	"github.com/siyuan-note/siyuan/kernel/server/proxy"
+	"github.com/siyuan-note/siyuan/kernel/tiffpreview"
 	"github.com/siyuan-note/siyuan/kernel/util"
 	"github.com/soheilhy/cmux"
 
@@ -66,6 +57,8 @@ const (
 	MethodPropFind  = "PROPFIND"
 	MethodPropPatch = "PROPPATCH"
 	MethodReport    = "REPORT"
+
+	MethodMkCalendar = "MKCALENDAR"
 )
 
 var (
@@ -107,6 +100,7 @@ var (
 		http.MethodDelete,
 
 		MethodMkCol,
+		MethodMkCalendar,
 		MethodCopy,
 		MethodMove,
 		// MethodLock,
@@ -137,13 +131,16 @@ var (
 )
 
 func Serve(fastMode bool, cookieKey string) {
+	start := time.Now()
+	confAISnapshot := model.Conf.LoadAI()
+
+	confSystemSnapshot := model.Conf.LoadSystem()
+
 	gin.SetMode(gin.ReleaseMode)
 	ginServer := gin.New()
-	if err := ginServer.SetTrustedProxies([]string{"127.0.0.1", "::1"}); err != nil {
+	if err := configureTrustedProxies(ginServer, os.Getenv("SIYUAN_TRUSTED_PROXY_IPS")); err != nil {
 		logging.LogFatalf(logging.ExitCodeSecurityRisk, "set trusted proxies failed: %s", err)
 	}
-	ginServer.ForwardedByClientIP = true
-	ginServer.RemoteIPHeaders = []string{"X-Forwarded-For"}
 	ginServer.MaxMultipartMemory = 1024 * 1024 * 32 // 插入较大的资源文件时内存占用较大 https://github.com/siyuan-note/siyuan/issues/5023
 	ginServer.Use(
 		model.ControlConcurrency, // 请求串行化 Concurrency control when requesting the kernel API https://github.com/siyuan-note/siyuan/issues/9939
@@ -155,15 +152,16 @@ func Serve(fastMode bool, cookieKey string) {
 		gzipMiddleware(),
 	)
 
-	sessionStore = cookie.NewStore([]byte(cookieKey))
-	sessionStore.Options(sessions.Options{
-		Path:   "/",
-		Secure: util.SSL,
-		//MaxAge:   60 * 60 * 24 * 7, // 默认是 Session
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, // 防止跨站请求伪造 https://github.com/siyuan-note/siyuan/security/advisories/GHSA-hhm2-g993-p656
-	})
-	ginServer.Use(sessions.Sessions("siyuan", sessionStore))
+	store, err := newSessionStore(cookieKey)
+	if err != nil {
+		logging.LogFatalf(logging.ExitCodeSecurityRisk, "create session store failed: %s", err)
+	}
+	sessionStore = store
+	// TLS 强制中间件必须在会话中间件之前：跳转要发生在会话保存之前，
+	// 否则明文响应仍会携带未标记 Secure 的会话 Cookie
+	// https://github.com/siyuan-note/siyuan/security/advisories/GHSA-hpj5-f7cj-vvwr
+	ginServer.Use(tlsEnforceMiddleware())
+	ginServer.Use(sessions.Sessions(util.SessionCookieName, sessionStore))
 
 	serveDebug(ginServer)
 	serveAssets(ginServer)
@@ -188,7 +186,7 @@ func Serve(fastMode bool, cookieKey string) {
 	api.ServeAPI(ginServer)
 
 	var host string
-	if model.Conf.System.NetworkServe || util.ContainerDocker == util.Container {
+	if confSystemSnapshot.NetworkServe || util.ContainerDocker == util.Container {
 		host = "0.0.0.0"
 	} else {
 		host = "127.0.0.1"
@@ -213,6 +211,7 @@ func Serve(fastMode bool, cookieKey string) {
 		}
 	}
 	util.ServerPort = port
+	listening := time.Now()
 
 	model.Conf.ServerAddrs = util.GetServerAddrs()
 	model.Conf.Save()
@@ -222,6 +221,17 @@ func Serve(fastMode bool, cookieKey string) {
 	if certErr != nil {
 		logging.LogWarnf("failed to get TLS certificates, local HTTPS/HTTP2 unavailable: %s", certErr)
 		certPath = ""
+	}
+
+	// 用户开启「启用 HTTPS」后网络服务必须真正强制加密传输，因此这里先把策略定下来：
+	// 证书不可用时不能静默退回明文，否则等于开关没生效却仍然宣称已加密。
+	// https://github.com/siyuan-note/siyuan/security/advisories/GHSA-hpj5-f7cj-vvwr
+	tlsRequired := confSystemSnapshot.NetworkServeTLS && confSystemSnapshot.NetworkServe
+	util.SetTLSRequired(tlsRequired)
+	if tlsRequired && "" == certPath {
+		logging.LogErrorf("network serve TLS is enabled but no TLS certificate is available, "+
+			"plaintext HTTP requests from other hosts will be rejected [err=%s]", certErr)
+		go notifyTLSCertUnavailable()
 	}
 
 	if "" != certPath {
@@ -238,22 +248,24 @@ func Serve(fastMode bool, cookieKey string) {
 		rewritePortJSON(pid, port)
 	}
 
-	useTLS := model.Conf.System.NetworkServeTLS && model.Conf.System.NetworkServe
+	useTLS := tlsRequired && "" != certPath
 	if useTLS {
-		logging.LogInfof("kernel [pid=%s] http server [%s] is booting (TLS will be enabled on fixed port proxy)", pid, host+":"+port)
+		logging.LogInfof("kernel [pid=%s] http server [%s] is booting (TLS enforced, "+
+			"plaintext requests from other hosts are redirected)", pid, host+":"+port)
 	} else if "" != certPath {
 		logging.LogInfof("kernel [pid=%s] http server [%s] is booting (local HTTPS + HTTP/2 enabled)", pid, host+":"+port)
 	} else {
 		logging.LogInfof("kernel [pid=%s] http server [%s] is booting", pid, host+":"+port)
 	}
 	util.HttpServing = true
+	logging.LogInfof("kernel HTTP startup [listen=%s, setup=%s]", listening.Sub(start), time.Since(listening))
 
 	go util.HookUILoaded()
 
 	// 启动后自动连接已配置的 MCP server，让用户首次使用 AI Agent 时工具已就绪。
 	// EnsureMCPConnected 是异步的，不阻塞 HTTP 监听；内置 mcpConnecting 标志防止重复连接。
-	if model.Conf.AI != nil && model.Conf.AI.MCP != nil {
-		go mcpclient.EnsureMCPConnected(model.Conf.AI.MCP.Servers)
+	if confAISnapshot != nil && confAISnapshot.MCP != nil {
+		go mcpclient.EnsureMCPConnected(confAISnapshot.MCP.Servers)
 	}
 
 	go func() {
@@ -278,13 +290,12 @@ func Serve(fastMode bool, cookieKey string) {
 	}()
 
 	httpHandler := ginServer.Handler()
-	util.HttpServer = &http.Server{
-		Handler: httpHandler,
-	}
+	util.HttpServer = util.NewInboundHTTPServer(httpHandler)
 
 	if "" != certPath {
-		if _, _, err = util.ServeMultiplexed(ln, httpHandler, certPath, keyPath, util.HttpServer, nil); err != nil {
-			// 退出时 model.Close() 调 util.HttpServer.Close() 会通过 cmux 派生 listener 关掉 root，
+		util.HttpsServer = util.NewInboundHTTPServer(httpHandler)
+		if _, _, err = util.ServeMultiplexed(ln, httpHandler, certPath, keyPath, util.HttpServer, util.HttpsServer); err != nil {
+			// 服务退出时通过 cmux 派生 listener 关掉 root，
 			// m.Serve() 随后返回 *net.OpError("use of closed network connection")；
 			// net.ErrClosed 即该错误的哨兵，须一并视为正常退出，否则会被误判为致命错误并 os.Exit(21)
 			if errors.Is(err, http.ErrServerClosed) || errors.Is(err, cmux.ErrListenerClosed) || errors.Is(err, net.ErrClosed) {
@@ -311,10 +322,21 @@ func Serve(fastMode bool, cookieKey string) {
 	}
 }
 
-func gzipMiddleware() gin.HandlerFunc {
-	return gzip.Gzip(gzip.DefaultCompression,
-		gzip.WithExcludedExtensions([]string{".pdf", ".mp3", ".wav", ".ogg", ".mov", ".weba", ".mkv", ".mp4", ".webm", ".flac", ".gz"}),
-		gzip.WithExcludedPathsRegexs([]string{`(?i)\.hei[cf]$`}))
+// newSessionStore 创建签名并加密的会话 Cookie 存储，载荷中的工作空间路径和认证状态不以明文留在客户端。
+func newSessionStore(cookieKey string) (cookie.Store, error) {
+	hashKey, blockKey, err := util.SessionCookieKeys(cookieKey)
+	if err != nil {
+		return nil, err
+	}
+	store := cookie.NewStore(hashKey, blockKey)
+	store.Options(sessions.Options{
+		Path: "/",
+		// Secure 属性逐请求按连接修正，见 tlsEnforceMiddleware
+		Secure:   util.SSL,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, // 防止跨站请求伪造 https://github.com/siyuan-note/siyuan/security/advisories/GHSA-hhm2-g993-p656
+	})
+	return store, nil
 }
 
 func rewritePortJSON(pid, port string) {
@@ -443,11 +465,20 @@ func serveWidgets(ginServer *gin.Engine) {
 	widgets := ginServer.Group("/widgets/", model.CheckAuth)
 	registerStaticFileHandlers(widgets, filepath.Join(util.DataDir, "widgets"), true, func(c *gin.Context, relativePath string) bool {
 		if model.IsReadOnlyRoleContext(c) {
-			name, _, _ := strings.Cut(filepath.ToSlash(relativePath), "/")
+			c.Header("Cache-Control", "private, no-store")
+			resource := strings.TrimPrefix(c.Param("filepath"), "/")
+			if strings.HasSuffix(resource, "/") {
+				resource += "index.html"
+			}
+			name, _, _ := strings.Cut(resource, "/")
 			if !model.CheckWidgetAccessableByPublishAccess(c, name, model.GetPublishAccess()) {
-				c.Header("Cache-Control", "private, no-store")
 				return false
 			}
+			file, err := util.OpenPublishReaderFile(util.DataDir, "widgets/"+resource)
+			if err != nil {
+				return false
+			}
+			return serveOpenedPublishFile(c, file, resource)
 		}
 		setWidgetCacheControl(c, relativePath)
 		return true
@@ -469,9 +500,32 @@ func servePlugins(ginServer *gin.Engine) {
 		if !model.IsReadOnlyRoleContext(c) {
 			return true
 		}
-		name, _, _ := strings.Cut(filepath.ToSlash(relativePath), "/")
-		return model.CheckPluginAccessableInPublish(name)
+		c.Header("Cache-Control", "private, no-store")
+		requestPath := strings.TrimPrefix(c.Param("filepath"), "/")
+		if strings.HasSuffix(requestPath, "/") {
+			requestPath += "index.html"
+		}
+		name, resource, ok := strings.Cut(requestPath, "/")
+		if !ok {
+			return false
+		}
+		file, err := model.OpenPluginPublishResource(name, resource)
+		if err != nil {
+			return false
+		}
+		return serveOpenedPublishFile(c, file, resource)
 	})
+}
+
+func serveOpenedPublishFile(c *gin.Context, file *os.File, resource string) bool {
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	http.ServeContent(c.Writer, c.Request, resource, info.ModTime(), file)
+	c.Abort()
+	return true
 }
 
 func serveBootAppearanceAssets(ginServer *gin.Engine) {
@@ -501,12 +555,12 @@ func serveBootAppearanceAssets(ginServer *gin.Engine) {
 
 func serveEmojis(ginServer *gin.Engine) {
 	emojis := ginServer.Group("/emojis/", model.CheckAuth)
-	registerStaticFileHandlers(emojis, filepath.Join(util.DataDir, "emojis"), false, func(c *gin.Context, relativePath string) bool {
+	registerStaticFileHandlersWith(emojis, filepath.Join(util.DataDir, "emojis"), false, func(c *gin.Context, relativePath string) bool {
 		if !model.IsReadOnlyRoleContext(c) {
 			return true
 		}
 		return model.CheckEmojiAccessableByPublishAccess(c, filepath.ToSlash(relativePath), model.GetPublishAccess())
-	})
+	}, serveCustomEmojiFile)
 }
 
 func serveTemplates(ginServer *gin.Engine) {
@@ -516,7 +570,26 @@ func serveTemplates(ginServer *gin.Engine) {
 
 func servePublic(ginServer *gin.Engine) {
 	// Support directly access `data/public/*` contents via URL link https://github.com/siyuan-note/siyuan/issues/8593
-	ginServer.Static("/public/", filepath.Join(util.DataDir, "public"))
+	handler := func(c *gin.Context) {
+		relative := strings.TrimPrefix(c.Param("filepath"), "/")
+		if relative == "" || strings.HasSuffix(relative, "/") {
+			relative += "index.html"
+		}
+		file, err := util.OpenPublishFile(util.DataDir, "public/"+relative)
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		http.ServeContent(c.Writer, c.Request, relative, info.ModTime(), file)
+	}
+	ginServer.GET("/public/*filepath", handler)
+	ginServer.HEAD("/public/*filepath", handler)
 }
 
 func serveSnippets(ginServer *gin.Engine) {
@@ -571,6 +644,10 @@ func serveSnippets(ginServer *gin.Engine) {
 type staticFileAccessCheck func(c *gin.Context, relativePath string) bool
 
 func registerStaticFileHandlers(group *gin.RouterGroup, root string, packageScoped bool, accessCheck staticFileAccessCheck) {
+	registerStaticFileHandlersWith(group, root, packageScoped, accessCheck, serveUnmodifiedStaticFile)
+}
+
+func registerStaticFileHandlersWith(group *gin.RouterGroup, root string, packageScoped bool, accessCheck staticFileAccessCheck, serveFile func(*gin.Context, string)) {
 	handler := func(c *gin.Context) {
 		relativePath, ok := cleanStaticRelativePath(c.Param("filepath"))
 		if !ok {
@@ -581,7 +658,12 @@ func registerStaticFileHandlers(group *gin.RouterGroup, root string, packageScop
 			c.Status(http.StatusForbidden)
 			return
 		}
-		serveStaticFile(c, root, relativePath, packageScoped)
+		if c.IsAborted() {
+			return
+		}
+		if target := resolveStaticFile(c, root, relativePath, packageScoped); target != "" {
+			serveFile(c, target)
+		}
 	}
 	group.GET("/*filepath", handler)
 	group.HEAD("/*filepath", handler)
@@ -598,15 +680,25 @@ func cleanStaticRelativePath(requestPath string) (string, bool) {
 }
 
 func serveStaticFile(c *gin.Context, root, relativePath string, packageScoped bool) {
+	if target := resolveStaticFile(c, root, relativePath, packageScoped); target != "" {
+		serveUnmodifiedStaticFile(c, target)
+	}
+}
+
+func serveUnmodifiedStaticFile(c *gin.Context, target string) {
+	http.ServeFile(c.Writer, c.Request, target)
+}
+
+func resolveStaticFile(c *gin.Context, root, relativePath string, packageScoped bool) string {
 	rootAbsPath, err := filepath.Abs(root)
 	if err != nil {
 		c.Status(http.StatusInternalServerError)
-		return
+		return ""
 	}
-	rootRealPath, err := filepath.EvalSymlinks(rootAbsPath)
+	rootRealPath, err := util.ResolveRealPath(rootAbsPath)
 	if err != nil {
 		c.Status(http.StatusNotFound)
-		return
+		return ""
 	}
 
 	targetPath := filepath.Join(rootAbsPath, relativePath)
@@ -617,16 +709,16 @@ func serveStaticFile(c *gin.Context, root, relativePath string, packageScoped bo
 		} else {
 			c.Status(http.StatusForbidden)
 		}
-		return
+		return ""
 	}
 	if targetInfo.IsDir() {
 		targetPath = filepath.Join(targetPath, "index.html")
 	}
 
-	targetRealPath, err := filepath.EvalSymlinks(targetPath)
+	targetRealPath, err := util.ResolveRealPath(targetPath)
 	if err != nil {
 		c.Status(http.StatusNotFound)
-		return
+		return ""
 	}
 	allowedRoot := rootRealPath
 	if packageScoped && relativePath != "." {
@@ -634,27 +726,27 @@ func serveStaticFile(c *gin.Context, root, relativePath string, packageScoped bo
 		firstSegment, _, _ := strings.Cut(filepath.ToSlash(relativePath), "/")
 		if firstSegment != "" {
 			packageRoot := filepath.Join(rootAbsPath, filepath.FromSlash(firstSegment))
-			if resolvedPackageRoot, resolveErr := filepath.EvalSymlinks(packageRoot); resolveErr == nil {
+			if resolvedPackageRoot, resolveErr := util.ResolveRealPath(packageRoot); resolveErr == nil {
 				allowedRoot = resolvedPackageRoot
 			}
 		}
 	}
 	if targetRealPath != allowedRoot && !gulu.File.IsSubPath(allowedRoot, targetRealPath) {
 		c.Status(http.StatusForbidden)
-		return
+		return ""
 	}
 	if util.IsSensitivePath(targetRealPath) {
 		logging.LogErrorf("refuse to serve sensitive static file [%s]", c.Request.URL.Path)
 		c.Status(http.StatusForbidden)
-		return
+		return ""
 	}
 
 	targetInfo, err = os.Stat(targetRealPath)
 	if err != nil || !targetInfo.Mode().IsRegular() {
 		c.Status(http.StatusNotFound)
-		return
+		return ""
 	}
-	http.ServeFile(c.Writer, c.Request, targetRealPath)
+	return targetRealPath
 }
 
 func serveCustomFonts(ginServer *gin.Engine) {
@@ -731,18 +823,17 @@ func serveAppearance(ginServer *gin.Engine) {
 		c.Redirect(302, location.String())
 	})
 
-	appearancePath := util.AppearancePath
-	if "dev" == util.Mode {
-		appearancePath = filepath.Join(util.WorkingDir, "appearance")
-	}
+	appearancePath := util.BuiltInAppearancePath()
 	siyuan.GET("/appearance/*filepath", func(c *gin.Context) {
-		filePath := filepath.Join(appearancePath, strings.TrimPrefix(c.Request.URL.Path, "/appearance/"))
-		if !gulu.File.IsSubPath(appearancePath, filePath) {
-			c.Status(http.StatusUnauthorized)
+		requestPath := strings.TrimPrefix(c.Request.URL.Path, "/appearance/")
+		filePath, status := resolveAppearanceFile(appearancePath, requestPath)
+		if status != 0 {
+			c.Status(status)
 			return
 		}
 
-		if strings.HasPrefix(c.Request.URL.Path, "/appearance/themes/") {
+		resourceKind := strings.ToLower(strings.SplitN(requestPath, "/", 2)[0])
+		if resourceKind == "themes" || resourceKind == "icons" {
 			c.Header("Cache-Control", "private, no-store")
 		}
 		if strings.HasSuffix(c.Request.URL.Path, "/theme.js") {
@@ -758,7 +849,11 @@ func serveAppearance(ginServer *gin.Engine) {
 			if "zh-CN" != lang && "en" != lang {
 				// 多语言配置缺失项使用对应英文配置项补齐 https://github.com/siyuan-note/siyuan/issues/5322
 
-				enUSFilePath := filepath.Join(appearancePath, "langs", "en.json")
+				enUSFilePath, status := resolveAppearanceFile(appearancePath, "langs/en.json")
+				if status != 0 {
+					c.Status(status)
+					return
+				}
 				enUSData, err := os.ReadFile(enUSFilePath)
 				if err != nil {
 					logging.LogErrorf("read en_US.json [%s] failed: %s", enUSFilePath, err)
@@ -773,29 +868,27 @@ func serveAppearance(ginServer *gin.Engine) {
 					return
 				}
 
-				for {
-					data, err := os.ReadFile(filePath)
-					if err != nil {
-						c.JSON(200, enUSMap)
-						return
-					}
-					data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-
-					langMap := map[string]any{}
-					if err = gulu.JSON.UnmarshalJSON(data, &langMap); err != nil {
-						logging.LogErrorf("unmarshal json [%s] failed: %s", filePath, err)
-						c.JSON(200, enUSMap)
-						return
-					}
-
-					for enUSDataKey, enUSDataValue := range enUSMap {
-						if _, ok := langMap[enUSDataKey]; !ok {
-							langMap[enUSDataKey] = enUSDataValue
-						}
-					}
-					c.JSON(200, langMap)
+				data, err := os.ReadFile(filePath)
+				if err != nil {
+					c.JSON(200, enUSMap)
 					return
 				}
+				data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+
+				langMap := map[string]any{}
+				if err = gulu.JSON.UnmarshalJSON(data, &langMap); err != nil {
+					logging.LogErrorf("unmarshal json [%s] failed: %s", filePath, err)
+					c.JSON(200, enUSMap)
+					return
+				}
+
+				for enUSDataKey, enUSDataValue := range enUSMap {
+					if _, ok := langMap[enUSDataKey]; !ok {
+						langMap[enUSDataKey] = enUSDataValue
+					}
+				}
+				c.JSON(200, langMap)
+				return
 			}
 		}
 
@@ -810,6 +903,10 @@ func serveCheckAuth(ginServer *gin.Engine) {
 }
 
 func serveAuthPage(c *gin.Context) {
+	confAppearanceSnapshot := model.Conf.LoadAppearance()
+
+	confKeymapSnapshot := model.Conf.LoadKeymap()
+
 	data, err := os.ReadFile(filepath.Join(util.WorkingDir, "stage/auth.html"))
 	if err != nil {
 		logging.LogErrorf("load auth page failed: %s", err)
@@ -825,10 +922,10 @@ func serveAuthPage(c *gin.Context) {
 	}
 
 	keymapHideWindow := "⌥M"
-	if nil != (*model.Conf.Keymap)["general"] {
-		switch (*model.Conf.Keymap)["general"].(type) {
+	if nil != (*confKeymapSnapshot)["general"] {
+		switch (*confKeymapSnapshot)["general"].(type) {
 		case map[string]any:
-			keymapGeneral := (*model.Conf.Keymap)["general"].(map[string]any)
+			keymapGeneral := (*confKeymapSnapshot)["general"].(map[string]any)
 			if nil != keymapGeneral["toggleWin"] {
 				switch keymapGeneral["toggleWin"].(type) {
 				case map[string]any:
@@ -851,7 +948,6 @@ func serveAuthPage(c *gin.Context) {
 		"l4":                     model.Conf.Language(176),
 		"l5":                     model.Conf.Language(177),
 		"l6":                     model.Conf.Language(178),
-		"l7":                     template.HTML(model.Conf.Language(184)),
 		"l8":                     model.Conf.Language(95),
 		"l9":                     model.Conf.Language(83),
 		"l10":                    model.Conf.Language(257),
@@ -860,18 +956,12 @@ func serveAuthPage(c *gin.Context) {
 		"l13":                    model.Conf.Language(365),
 		"accessAuthCodeEnabled":  model.Conf.AccessAuthCode != "",
 		"oidcEnabled":            model.Conf.GetOIDC().Enabled,
-		"appearanceMode":         model.Conf.Appearance.Mode,
-		"appearanceModeOS":       model.Conf.Appearance.ModeOS,
+		"appearanceMode":         confAppearanceSnapshot.Mode,
+		"appearanceModeOS":       confAppearanceSnapshot.ModeOS,
+		"lockScreenReveal":       util.I18nTerm(model.Conf.Lang, "lockScreenReveal"),
 		"workspace":              util.WorkspaceName,
 		"keymapGeneralToggleWin": keymapHideWindow,
 		"trayMenuLangs":          util.TrayMenuLangs[util.Lang],
-		// 浏览器环境下不返回工作空间绝对路径，避免泄露用户名等敏感信息
-		// 原生客户端（桌面 Electron，授权页 siyuan-init IPC 仅在 Electron 内执行）照常返回真实路径
-		// REF: https://github.com/siyuan-note/siyuan/issues/17410
-		"workspaceDir": util.WorkspaceDir,
-	}
-	if util.IsBrowserRequest(c) {
-		model["workspaceDir"] = ""
 	}
 	buf := &bytes.Buffer{}
 	if err = tpl.Execute(buf, model); err != nil {
@@ -901,27 +991,71 @@ func setAssetsAttachmentDisposition(c *gin.Context, pathForBaseName string) {
 
 const htmlAssetIFrameCSP = "sandbox allow-scripts; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
-// isAssetInlineUnsafe 判断资产是否禁止浏览器内联渲染，采用媒体类型白名单策略：
-// 仅图片、音视频、PDF 和纯文本允许内联渲染；白名单之外的任何类型（包括所有 text/html、
-// text/xml 及 +xml 类型，以及无法识别 Content-Type 的扩展名）一律强制以附件形式下载。
-// 无法识别的类型可能被 http.ServeFile 内容嗅探识别为 text/html，因此同样视为不安全
+// assetInlineMediaType 使用固定映射决定允许内联的类型，避免宿主 MIME 配置改变安全边界。
+// 未列出的扩展名一律强制下载，SVG 等可执行脚本的格式不允许内联。
 // https://github.com/siyuan-note/siyuan/security/advisories/GHSA-7h8j-qw37-w46g
+func assetInlineMediaType(absPath string) string {
+	switch strings.ToLower(filepath.Ext(absPath)) {
+	case ".jpg", ".jpe", ".jpeg", ".jfif", ".pjp", ".pjpeg":
+		return "image/jpeg"
+	case ".png", ".apng":
+		return "image/png"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	case ".ico", ".cur":
+		return "image/x-icon"
+	case ".avif":
+		return "image/avif"
+	case ".jxl":
+		return "image/jxl"
+	case ".heic":
+		return "image/heic"
+	case ".heif":
+		return "image/heif"
+	case ".tif", ".tiff":
+		return "image/tiff"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".ogg", ".oga", ".opus":
+		return "audio/ogg"
+	case ".m4a":
+		return "audio/mp4"
+	case ".aac":
+		return "audio/aac"
+	case ".flac":
+		return "audio/flac"
+	case ".weba":
+		return "audio/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".ogv":
+		return "video/ogg"
+	case ".mpeg", ".mpg":
+		return "video/mpeg"
+	case ".avi":
+		return "video/x-msvideo"
+	case ".pdf":
+		return "application/pdf"
+	case ".txt", ".text", ".log":
+		return "text/plain; charset=utf-8"
+	}
+	return ""
+}
+
 func isAssetInlineUnsafe(absPath string) bool {
-	ext := strings.ToLower(filepath.Ext(absPath))
-	mediaType := mime.TypeByExtension(ext)
-	if mediaType == "" {
-		return true
-	}
-	mediaType, _, _ = mime.ParseMediaType(mediaType)
-	switch {
-	case strings.HasPrefix(mediaType, "image/") && "image/svg+xml" != mediaType:
-		return false
-	case strings.HasPrefix(mediaType, "audio/"), strings.HasPrefix(mediaType, "video/"):
-		return false
-	case "application/pdf" == mediaType, "text/plain" == mediaType:
-		return false
-	}
-	return true
+	return assetInlineMediaType(absPath) == ""
 }
 
 // secureAssetContentHeaders 统一为资产响应设置安全头：
@@ -935,6 +1069,9 @@ func secureAssetContentHeaders(context *gin.Context, absPath, dispositionName st
 		return
 	}
 	setAssetsAttachmentDisposition(context, dispositionName)
+	if mediaType := assetInlineMediaType(absPath); mediaType != "" {
+		context.Header("Content-Type", mediaType)
+	}
 	if isAssetInlineUnsafe(absPath) {
 		context.Header("Content-Disposition", formatContentDispositionAttachment(filepath.Base(dispositionName)))
 	}
@@ -957,7 +1094,7 @@ func isValidAssetRequestPath(requestPath string) bool {
 }
 
 func isValidResolvedAssetPath(assetAbsPath, requestBoxID string) bool {
-	pathBoxID := model.ExtractBoxIDFromAssetsPath(assetAbsPath)
+	pathBoxID := util.BoxIDFromDataPath(assetAbsPath)
 	if requestBoxID != "" {
 		if requestBoxID != pathBoxID {
 			return false
@@ -1001,6 +1138,9 @@ func serveAssets(ginServer *gin.Engine) {
 	ginServer.POST("/upload", model.CheckAuth, model.CheckAdminRole, model.CheckReadonly, model.Upload)
 
 	ginServer.GET("/assets/*path", model.CheckAuth, func(context *gin.Context) {
+		if !model.IsAdminRoleContext(context) {
+			context.Header("Cache-Control", "private, no-store")
+		}
 		requestPath := context.Param("path")
 		if "/" == requestPath || "" == requestPath {
 			// 禁止访问根目录 Disable HTTP access to the /assets/ path https://github.com/siyuan-note/siyuan/issues/15257
@@ -1052,18 +1192,42 @@ func serveAssets(ginServer *gin.Engine) {
 			context.Status(http.StatusForbidden)
 			return
 		}
+		if tiffpreview.IsPath(p) {
+			context.Header("Cache-Control", "private, no-store")
+		}
+		if model.IsEncryptedAssetPath(p) && !model.IsBoxUnlocked(util.BoxIDFromDataPath(p)) {
+			context.Status(http.StatusForbidden)
+			return
+		}
+		if err = model.EnsureAssetLocal(p); err != nil {
+			if os.IsNotExist(err) {
+				context.Status(http.StatusNotFound)
+			} else {
+				context.String(http.StatusServiceUnavailable, "%s", err)
+			}
+			return
+		}
 
+		if shouldTranscodeTIFF(context, p) {
+			release := acquireTIFFPreviewSlot(context)
+			if release == nil {
+				return
+			}
+			defer release()
+			serveTIFFPreview(context, p, release)
+			return
+		}
 		if heif.IsPath(p) {
 			addHEIFVaryAccept(context)
 			if shouldTranscodeHEIF(context) {
-				if !acquireHEIFPreviewSlot(context) {
+				if !acquireImagePreviewSlot(context) {
 					return
 				}
-				defer releaseHEIFPreviewSlot()
+				defer releaseImagePreviewSlot()
 				serveHEIFPreview(context, p)
 				return
 			}
-		} else {
+		} else if !tiffpreview.IsPath(p) {
 			if serveThumbnail(context, p, requestPath) || serveSVG(context, p) {
 				return
 			}
@@ -1099,17 +1263,29 @@ func serveAssets(ginServer *gin.Engine) {
 			return
 		}
 		transcodeHEIF := heif.IsPath(p) && shouldTranscodeHEIF(context)
+		transcodeTIFF := shouldTranscodeTIFF(context, p)
 		if heif.IsPath(p) {
 			addHEIFVaryAccept(context)
 		}
-		if transcodeHEIF {
-			if !acquireHEIFPreviewSlot(context) {
+		var releaseTIFF func()
+		if transcodeTIFF {
+			releaseTIFF = acquireTIFFPreviewSlot(context)
+			if releaseTIFF == nil {
 				return
 			}
-			defer releaseHEIFPreviewSlot()
+			defer releaseTIFF()
+		} else if transcodeHEIF {
+			if !acquireImagePreviewSlot(context) {
+				return
+			}
+			defer releaseImagePreviewSlot()
 		}
 		// 加密笔记本的历史是密文（.sy/assets/AV），需先解密再输出
-		if serveEncryptedHistory(context, p) {
+		if serveEncryptedHistory(context, p, releaseTIFF) {
+			return
+		}
+		if transcodeTIFF {
+			serveTIFFBytes(context, p, "", nil, releaseTIFF)
 			return
 		}
 		if transcodeHEIF {
@@ -1121,13 +1297,13 @@ func serveAssets(ginServer *gin.Engine) {
 	})
 }
 
-var heifPreviewSlots = make(chan struct{}, 1)
+var imagePreviewSlots = make(chan struct{}, 1)
 
-func acquireHEIFPreviewSlot(c *gin.Context) bool {
+func acquireImagePreviewSlot(c *gin.Context) bool {
 	timer := time.NewTimer(30 * time.Second)
 	defer timer.Stop()
 	select {
-	case heifPreviewSlots <- struct{}{}:
+	case imagePreviewSlots <- struct{}{}:
 		return true
 	case <-c.Request.Context().Done():
 		return false
@@ -1137,8 +1313,8 @@ func acquireHEIFPreviewSlot(c *gin.Context) bool {
 	}
 }
 
-func releaseHEIFPreviewSlot() {
-	<-heifPreviewSlots
+func releaseImagePreviewSlot() {
+	<-imagePreviewSlots
 }
 
 func setEncryptedAssetCacheHeaders(c *gin.Context) {
@@ -1147,7 +1323,7 @@ func setEncryptedAssetCacheHeaders(c *gin.Context) {
 
 func serveSVG(context *gin.Context, assetAbsPath string) bool {
 	if strings.HasSuffix(assetAbsPath, ".svg") {
-		boxID := model.ExtractBoxIDFromAssetsPath(assetAbsPath)
+		boxID := util.BoxIDFromDataPath(assetAbsPath)
 		var dek []byte
 		if boxID != "" && model.IsEncryptedBox(boxID) {
 			setEncryptedAssetCacheHeaders(context)
@@ -1184,7 +1360,7 @@ func serveSVG(context *gin.Context, assetAbsPath string) bool {
 			}()
 		}
 
-		if !model.Conf.Editor.AllowSVGScript {
+		if !model.Conf.Editor.Load().AllowSVGScript {
 			sanitized, sanitizeErr := util.SanitizeSVG(string(data))
 			if sanitizeErr != nil {
 				logging.LogWarnf("sanitize svg file failed [%s]: %s", assetAbsPath, sanitizeErr)
@@ -1236,7 +1412,7 @@ func readAssetBytesLocked(absPath, boxID string, dek []byte) ([]byte, error) {
 
 // serveHEIFPreview 将 HEIF/HEIC 资源按需转成 JPEG。加密笔记本只使用受限内存缓存，不把明文写入磁盘。
 func serveHEIFPreview(c *gin.Context, absPath string) {
-	boxID := model.ExtractBoxIDFromAssetsPath(absPath)
+	boxID := util.BoxIDFromDataPath(absPath)
 	encrypted := boxID != "" && model.IsEncryptedBox(boxID)
 	var dek []byte
 	if encrypted {
@@ -1367,7 +1543,7 @@ func writeHEIFPreview(c *gin.Context, absPath string, source []byte, boxID strin
 // 若 absPath 在已解锁的加密笔记本下，读密文→解密→按扩展名设置 Content-Type→输出，返回 true；
 // 否则返回 false，由调用方走原 http.ServeFile 路径。
 func serveEncryptedAsset(context *gin.Context, absPath string) bool {
-	boxID := model.ExtractBoxIDFromAssetsPath(absPath)
+	boxID := util.BoxIDFromDataPath(absPath)
 	if boxID == "" || !model.IsEncryptedBox(boxID) {
 		return false // 非加密 box，走原路径
 	}
@@ -1433,7 +1609,7 @@ func serveEncryptedAsset(context *gin.Context, absPath string) bool {
 // 若 absPath 在已解锁的加密笔记本下，读密文→解密→按扩展名设置 Content-Type→输出，返回 true；
 // 若加密但未解锁，返回 403，返回 true，不走 ServeFile（避免返回密文）；
 // 否则返回 false，由调用方走原 http.ServeFile 路径。
-func serveEncryptedHistory(context *gin.Context, absPath string) bool {
+func serveEncryptedHistory(context *gin.Context, absPath string, releaseTIFF func()) bool {
 	boxID := model.ExtractBoxIDFromHistoryPath(absPath)
 	if boxID == "" {
 		return false // 非加密 box，走原路径
@@ -1474,18 +1650,21 @@ func serveEncryptedHistory(context *gin.Context, absPath string) bool {
 	defer model.ReleaseBoxReadLock(boxID)
 	heifRequest := heif.IsPath(absPath) && !strings.EqualFold(context.Query("download"), "true")
 	transcodeHEIF := heif.IsPath(absPath) && shouldTranscodeHEIF(context)
+	transcodeTIFF := shouldTranscodeTIFF(context, absPath)
 	if heifRequest && rejectOversizedHEIF(context, absPath, true) {
 		return true
 	}
 	var ciphertext []byte
 	var readErr error
-	if heifRequest {
+	if transcodeTIFF {
+		ciphertext, readErr = tiffpreview.ReadFileLimited(absPath, int64(tiffpreview.MaxInputBytes)+2*1024*1024)
+	} else if heifRequest {
 		ciphertext, readErr = heif.ReadFileLimited(absPath, int64(heif.MaxInputBytes)+2*1024*1024)
 	} else {
 		ciphertext, readErr = os.ReadFile(absPath)
 	}
 	if readErr != nil {
-		if errors.Is(readErr, heif.ErrInputTooLarge) {
+		if errors.Is(readErr, heif.ErrInputTooLarge) || errors.Is(readErr, tiffpreview.ErrInputTooLarge) {
 			context.Status(http.StatusRequestEntityTooLarge)
 		} else {
 			context.Status(http.StatusNotFound)
@@ -1518,6 +1697,10 @@ func serveEncryptedHistory(context *gin.Context, absPath string) bool {
 		return true
 	}
 	defer clear(plain)
+	if transcodeTIFF {
+		writeTIFFPreview(context, plain, true, releaseTIFF)
+		return true
+	}
 	if heifRequest && len(plain) > heif.MaxInputBytes {
 		context.Status(http.StatusRequestEntityTooLarge)
 		return true
@@ -1590,18 +1773,27 @@ func serveRepoDiff(ginServer *gin.Engine) {
 			return
 		}
 		transcodeHEIF := heif.IsPath(requestPath) && shouldTranscodeHEIF(context)
+		transcodeTIFF := shouldTranscodeTIFF(context, requestPath)
 		if heif.IsPath(requestPath) {
 			addHEIFVaryAccept(context)
 		}
-		if transcodeHEIF {
-			if !acquireHEIFPreviewSlot(context) {
+		var releaseTIFF func()
+		if transcodeTIFF {
+			releaseTIFF = acquireTIFFPreviewSlot(context)
+			if releaseTIFF == nil {
 				return
 			}
-			defer releaseHEIFPreviewSlot()
+			defer releaseTIFF()
+		} else if transcodeHEIF {
+			if !acquireImagePreviewSlot(context) {
+				return
+			}
+			defer releaseImagePreviewSlot()
 		}
 		// 从路径提取 boxID，加密笔记本已锁定时拒绝访问（锁定后 repo 预览解密文件仍存在磁盘上）
 		parts := strings.SplitN(strings.TrimPrefix(requestPath, "/"), "/", 2)
 		encryptedBoxID := ""
+		var tiffDEK []byte
 		if len(parts) >= 1 && model.IsEncryptedBox(parts[0]) {
 			encryptedBoxID = parts[0]
 			setEncryptedAssetCacheHeaders(context)
@@ -1617,11 +1809,24 @@ func serveRepoDiff(ginServer *gin.Engine) {
 				context.Status(http.StatusForbidden)
 				return
 			}
-			clear(dek)
+			if tiffpreview.IsPath(requestPath) {
+				tiffDEK = dek
+				defer clear(tiffDEK)
+			} else {
+				clear(dek)
+			}
 		}
 		p := filepath.Join(repoDiffBaseDir, filepath.FromSlash(strings.TrimPrefix(requestPath, "/")))
 		if !gulu.File.IsSubPath(repoDiffBaseDir, p) {
 			context.Status(http.StatusUnauthorized)
+			return
+		}
+		if encryptedBoxID != "" && tiffpreview.IsPath(p) {
+			serveTIFFBytes(context, p, encryptedBoxID, tiffDEK, releaseTIFF)
+			return
+		}
+		if transcodeTIFF {
+			serveTIFFBytes(context, p, "", nil, releaseTIFF)
 			return
 		}
 		if transcodeHEIF {
@@ -1655,6 +1860,9 @@ func serveDebug(ginServer *gin.Engine) {
 		return
 	}
 
+	runtime.SetBlockProfileRate(int(time.Millisecond))
+	runtime.SetMutexProfileFraction(5)
+
 	ginServer.GET("/debug/pprof/", model.CheckAuth, model.CheckAdminRole, gin.WrapF(pprof.Index))
 	ginServer.GET("/debug/pprof/allocs", model.CheckAuth, model.CheckAdminRole, gin.WrapF(pprof.Index))
 	ginServer.GET("/debug/pprof/block", model.CheckAuth, model.CheckAdminRole, gin.WrapF(pprof.Index))
@@ -1668,16 +1876,83 @@ func serveDebug(ginServer *gin.Engine) {
 	ginServer.GET("/debug/pprof/trace", model.CheckAuth, model.CheckAdminRole, gin.WrapF(pprof.Trace))
 }
 
-func serveWebSocket(ginServer *gin.Engine) {
-	util.WebSocketServer = melody.New()
-	// 校验 Origin，防止跨站 WebSocket 劫持（CSWSH） https://github.com/siyuan-note/siyuan/security/advisories/GHSA-3cc2-h3v6-rqpq
-	util.WebSocketServer.Upgrader.CheckOrigin = func(r *http.Request) bool {
-		return util.IsSessionOriginAllowed(r.Header.Get("Origin"), r.Host)
+// isLocalWebSocketRequest 判断未设置锁屏密码时的 WebSocket 握手是否来自本机可信来源。
+// 与 HTTP 接口的放行策略保持一致：直接对端、Host 与 Origin 都必须指向本机，
+// 只有内置 fixed-port 代理带进程内标记时才采信其追加的客户端地址。
+// https://github.com/siyuan-note/siyuan/security/advisories/GHSA-gmcm-mggw-8759
+func isLocalWebSocketRequest(r *http.Request) bool {
+	if !util.IsLocalHost(r.RemoteAddr) {
+		return false
 	}
-	util.WebSocketServer.Config.MaxMessageSize = 1024 * 1024 * 8
+	if util.HasForwardedHeaders(r) && !util.IsLocalProxyRequest(r) {
+		return false
+	}
+	if forwardedFor := r.Header.Get("X-Forwarded-For"); "" != forwardedFor {
+		// 从右向左跳过环回代理，取首个真实客户端地址，兼容内置代理叠加其他本机代理。
+		if !util.IsLocalHostname(forwardedClientIP(forwardedFor)) {
+			return false
+		}
+	}
+	if forwardedHost := r.Header.Get("X-Forwarded-Host"); "" != forwardedHost && !isLocalHostHeader(forwardedHost) {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); "" != origin && !util.IsLocalOrigin(origin) {
+		return false
+	}
+	return isLocalHostHeader(r.Host)
+}
+
+// forwardedClientIP 从 X-Forwarded-For 右侧取首个非环回地址，全部为环回时取最左侧地址。
+func forwardedClientIP(forwardedFor string) string {
+	items := strings.Split(forwardedFor, ",")
+	for i := len(items) - 1; 0 <= i; i-- {
+		ip := strings.TrimSpace(items[i])
+		if "" == ip {
+			return ""
+		}
+		if 0 == i || !util.IsLocalHostname(ip) {
+			return ip
+		}
+	}
+	return ""
+}
+
+// isLocalHostHeader 判断 Host 头是否指向本机，允许 Host 省略端口。
+func isLocalHostHeader(host string) bool {
+	host = strings.TrimSpace(host)
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		return util.IsLocalHostname(hostname)
+	}
+	return util.IsLocalHostname(host)
+}
+
+func serveWebSocket(ginServer *gin.Engine) {
+	server, authServer := melody.New(), melody.New()
+	util.WebSocketServer, util.AuthWebSocketServer = server, authServer
+	// 校验 Origin，防止跨站 WebSocket 劫持（CSWSH） https://github.com/siyuan-note/siyuan/security/advisories/GHSA-3cc2-h3v6-rqpq
+	server.Upgrader.CheckOrigin = util.IsSessionOriginAllowedRequest
+	authServer.Upgrader.CheckOrigin = server.Upgrader.CheckOrigin
+	server.Config.MaxMessageSize = 1024 * 1024 * 8
+
+	// 授权页只使用控制帧保活，在读取前限制应用消息大小。
+	authServer.Config.MaxMessageSize = 1
+	authServer.HandleConnect(func(s *melody.Session) {
+		s.Set("authSession", true)
+		util.AddPushChan(s)
+	})
+	authServer.HandleDisconnect(util.RemovePushChan)
+	closeOnAuthMessage := func(s *melody.Session, _ []byte) {
+		s.CloseWithMsg(websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "keepalive only"))
+	}
+	authServer.HandleMessage(closeOnAuthMessage)
+	authServer.HandleMessageBinary(closeOnAuthMessage)
 
 	ginServer.GET("/ws", func(c *gin.Context) {
-		if err := util.WebSocketServer.HandleRequest(c.Writer, c.Request); err != nil {
+		ws := server
+		if util.IsAuthPageKeepaliveRequest(c.Request) && !util.HasDuplicateQueryValues(c.Request) {
+			ws = authServer
+		}
+		if err := ws.HandleRequest(c.Writer, c.Request); err != nil {
 			logging.LogErrorf("handle command failed: %s", err)
 		}
 	})
@@ -1697,10 +1972,20 @@ func serveWebSocket(ginServer *gin.Engine) {
 			return
 		}
 
-		authOk := !model.IsAccessAuthRequired()
+		// 未设置锁屏密码时只放行本机连接，与 HTTP 接口的放行策略保持一致，
+		// 否则远程客户端可以完全跳过认证接收内核推送
+		accessEpoch := model.AccessAuthCodeEpoch()
+		authRequired := model.IsAccessAuthRequired()
+		authOk := !authRequired && (util.SiYuanAccessAuthCodeBypass || isLocalWebSocketRequest(s.Request))
+		var revalidate func() bool
+		if authOk {
+			revalidate = func() bool {
+				return accessEpoch == model.AccessAuthCodeEpoch() && !model.IsAccessAuthRequired()
+			}
+		}
 
-		if model.IsAccessAuthRequired() {
-			session, err := sessionStore.Get(s.Request, "siyuan")
+		if authRequired {
+			session, err := sessionStore.Get(s.Request, util.SessionCookieName)
 			if err != nil {
 				authOk = false
 				logging.LogErrorf("get cookie failed: %s", err)
@@ -1719,6 +2004,12 @@ func serveWebSocket(ginServer *gin.Engine) {
 						accessCodeAuth := model.IsAccessCodeSessionAuthenticated(workspaceSess)
 						oidcAuth := model.IsOIDCSessionAuthenticated(workspaceSess)
 						authOk = accessCodeAuth || oidcAuth
+						if authOk {
+							revalidate = func() bool {
+								return (accessEpoch == model.AccessAuthCodeEpoch() && model.IsAccessCodeSessionAuthenticated(workspaceSess)) ||
+									model.IsOIDCSessionAuthenticated(workspaceSess)
+							}
+						}
 						if oidcAuth && !accessCodeAuth {
 							s.Set("oidcSessionVersion", workspaceSess.OIDCSessionVersion)
 						}
@@ -1728,21 +2019,16 @@ func serveWebSocket(ginServer *gin.Engine) {
 		}
 
 		// REF: https://github.com/siyuan-note/siyuan/issues/11364
-		if !authOk {
-			if token := model.ParseXAuthToken(s.Request); token != nil {
-				authOk = token.Valid && model.IsValidRole(model.GetClaimRole(model.GetTokenClaims(token)), []model.Role{
-					model.RoleAdministrator,
-					model.RoleEditor,
-					model.RoleReader,
-				})
-			}
-		}
-
-		if !authOk {
-			// 用于授权页保持连接，避免非常驻内存内核自动退出 https://github.com/siyuan-note/insider/issues/1099
-			if util.IsAuthPageKeepaliveRequest(s.Request) {
+		token := model.ParseXAuthToken(s.Request)
+		if token != nil {
+			if token.Valid && model.IsValidRole(model.GetClaimRole(model.GetTokenClaims(token)), []model.Role{
+				model.RoleAdministrator,
+				model.RoleEditor,
+				model.RoleReader,
+			}) {
 				authOk = true
-				s.Set("authSession", true)
+				revalidate = nil
+				s.UnSet("oidcSessionVersion")
 			}
 		}
 
@@ -1753,13 +2039,13 @@ func serveWebSocket(ginServer *gin.Engine) {
 		}
 
 		// 标记发布服务的连接
-		if token := model.ParseXAuthToken(s.Request); token != nil {
+		if token != nil {
 			if model.IsPublishServiceToken(token) {
 				s.Set("isPublish", true)
 			}
 		}
 
-		util.AddPushChan(s)
+		util.AddPushChan(s, revalidate)
 		//sessionId, _ := s.Get("id")
 		//logging.LogInfof("ws [%s] connected", sessionId)
 	})
@@ -1771,8 +2057,7 @@ func serveWebSocket(ginServer *gin.Engine) {
 	})
 
 	util.WebSocketServer.HandleError(func(s *melody.Session, err error) {
-		//sessionId, _ := s.Get("id")
-		//logging.LogWarnf("ws [%s] failed: %s", sessionId, err)
+		util.LogWebSocketError(s, "main", err)
 	})
 
 	util.WebSocketServer.HandleClose(func(s *melody.Session, i int, str string) error {
@@ -1781,75 +2066,79 @@ func serveWebSocket(ginServer *gin.Engine) {
 		return nil
 	})
 
-	util.WebSocketServer.HandleMessage(func(s *melody.Session, msg []byte) {
-		start := time.Now()
-		logging.LogTracef("request [%s]", shortReqMsg(msg))
+	util.WebSocketServer.HandleMessage(handleWebSocketMessage)
+}
 
-		if util.IsAuthSession(s) {
-			return
+func handleWebSocketMessage(s *melody.Session, msg []byte) {
+	badRequest := func() {
+		result := util.NewResult()
+		result.Code = -1
+		result.Msg = "Bad Request"
+		s.Write(result.Bytes())
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logging.LogErrorf("handle websocket message failed: %v", recovered)
+			badRequest()
 		}
-		if value, ok := s.Get("oidcSessionVersion"); ok {
-			version, valid := value.(string)
-			if !valid || !model.IsOIDCSessionVersionCurrent(version) {
-				s.CloseWithMsg([]byte("  OIDC session expired"))
-				return
+	}()
+	start := time.Now()
+	logging.LogTracef("request [%s]", shortReqMsg(msg))
+
+	if util.IsAuthSession(s) || !util.RevalidatePushChannel(s) {
+		return
+	}
+
+	request := map[string]any{}
+	if err := gulu.JSON.UnmarshalJSON(msg, &request); err != nil {
+		badRequest()
+		return
+	}
+
+	if _, ok := s.Get("app"); !ok {
+		badRequest()
+		return
+	}
+
+	cmdStr, cmdOK := request["cmd"].(string)
+	cmdId, idOK := request["reqId"].(float64)
+	param, paramOK := request["param"].(map[string]any)
+	if !cmdOK || !idOK || !paramOK {
+		badRequest()
+		return
+	}
+	command := cmd.NewCommand(cmdStr, cmdId, param, s)
+	if nil == command {
+		result := util.NewResult()
+		result.Code = -1
+		result.Msg = "can not find command [" + cmdStr + "]"
+		s.Write(result.Bytes())
+		return
+	}
+	if !command.IsRead() {
+		readonly := util.ReadOnly
+		if !readonly {
+			if token := model.ParseXAuthToken(s.Request); token != nil {
+				readonly = token.Valid && model.IsValidRole(model.GetClaimRole(model.GetTokenClaims(token)), []model.Role{
+					model.RoleReader,
+					model.RoleVisitor,
+				})
 			}
 		}
 
-		request := map[string]any{}
-		if err := gulu.JSON.UnmarshalJSON(msg, &request); err != nil {
+		if readonly {
 			result := util.NewResult()
 			result.Code = -1
-			result.Msg = "Bad Request"
-			responseData, _ := gulu.JSON.MarshalJSON(result)
-			s.Write(responseData)
-			return
-		}
-
-		if _, ok := s.Get("app"); !ok {
-			result := util.NewResult()
-			result.Code = -1
-			result.Msg = "Bad Request"
+			result.Msg = model.Conf.Language(34)
 			s.Write(result.Bytes())
 			return
 		}
+	}
 
-		cmdStr := request["cmd"].(string)
-		cmdId := request["reqId"].(float64)
-		param := request["param"].(map[string]any)
-		command := cmd.NewCommand(cmdStr, cmdId, param, s)
-		if nil == command {
-			result := util.NewResult()
-			result.Code = -1
-			result.Msg = "can not find command [" + cmdStr + "]"
-			s.Write(result.Bytes())
-			return
-		}
-		if !command.IsRead() {
-			readonly := util.ReadOnly
-			if !readonly {
-				if token := model.ParseXAuthToken(s.Request); token != nil {
-					readonly = token.Valid && model.IsValidRole(model.GetClaimRole(model.GetTokenClaims(token)), []model.Role{
-						model.RoleReader,
-						model.RoleVisitor,
-					})
-				}
-			}
+	end := time.Now()
+	logging.LogTracef("parse cmd [%s] consumed [%d]ms", command.Name(), end.Sub(start).Milliseconds())
 
-			if readonly {
-				result := util.NewResult()
-				result.Code = -1
-				result.Msg = model.Conf.Language(34)
-				s.Write(result.Bytes())
-				return
-			}
-		}
-
-		end := time.Now()
-		logging.LogTracef("parse cmd [%s] consumed [%d]ms", command.Name(), end.Sub(start).Milliseconds())
-
-		cmd.Exec(command)
-	})
+	cmd.Exec(command)
 }
 
 // encryptedBoxAwareWebdavFS 包装 webdav.Dir，拦截所有指向加密笔记本的访问。
@@ -1858,10 +2147,71 @@ type encryptedBoxAwareWebdavFS struct {
 	inner webdav.FileSystem
 }
 
-func (fs *encryptedBoxAwareWebdavFS) isEncryptedBoxPath(name string) bool {
-	// 标准化路径，WebDAV handler 已去掉 /webdav/ 前缀
-	rel := filepath.ToSlash(path.Clean(name))
-	rel = strings.TrimPrefix(rel, "/")
+type webdavGuardCacheKey struct{}
+
+// webdavGuardCache 保存一个 WebDAV 请求内守卫比较用的目录身份。PROPFIND 对每个成员要检查数次，
+// 每次都重新读取 data/ 会让大目录的列举慢一倍以上；请求进行中笔记本加密状态的变化由之后的请求生效。
+type webdavGuardCache struct {
+	dirsOnce              sync.Once
+	workspace, temp, data os.FileInfo
+	encryptedBoxesOnce    sync.Once
+	encryptedBoxes        []os.FileInfo
+}
+
+// withWebDAVGuardCache 为每个请求创建独立的守卫缓存；x/net/webdav 以请求上下文调用文件系统。
+func withWebDAVGuardCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), webdavGuardCacheKey{}, &webdavGuardCache{})))
+	})
+}
+
+func webdavGuardCacheFrom(ctx context.Context) *webdavGuardCache {
+	if cache, ok := ctx.Value(webdavGuardCacheKey{}).(*webdavGuardCache); ok {
+		return cache
+	}
+	return &webdavGuardCache{}
+}
+
+func (c *webdavGuardCache) dirs() (workspace, temp, data os.FileInfo) {
+	c.dirsOnce.Do(func() {
+		c.workspace, _ = os.Stat(util.WorkspaceDir)
+		c.temp, _ = os.Stat(filepath.Join(util.WorkspaceDir, "temp"))
+		c.data, _ = os.Stat(util.DataDir)
+	})
+	return c.workspace, c.temp, c.data
+}
+
+// isEncryptedBoxDir 判断 data/ 下的目录是否为加密笔记本；dir 的拼写可能不是笔记本 ID 的规范形式。
+func (c *webdavGuardCache) isEncryptedBoxDir(dir string, info os.FileInfo) bool {
+	if name := filepath.Base(dir); ast.IsNodeIDPattern(name) {
+		return model.IsEncryptedBox(name)
+	}
+	c.encryptedBoxesOnce.Do(func() {
+		entries, err := os.ReadDir(util.DataDir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !ast.IsNodeIDPattern(entry.Name()) || !model.IsEncryptedBox(entry.Name()) {
+				continue
+			}
+			if entryInfo, statErr := os.Stat(filepath.Join(util.DataDir, entry.Name())); statErr == nil {
+				c.encryptedBoxes = append(c.encryptedBoxes, entryInfo)
+			}
+		}
+	})
+	for _, boxInfo := range c.encryptedBoxes {
+		if os.SameFile(boxInfo, info) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fs *encryptedBoxAwareWebdavFS) isEncryptedBoxPath(ctx context.Context, name string) bool {
+	// 标准化路径，WebDAV handler 已去掉 /webdav/ 前缀；与 webdav.Dir 一样以根路径清理，
+	// 否则 "../temp" 会被当作工作空间外的路径，而 webdav.Dir 实际把它解析为工作空间内的 temp/
+	rel := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(name)), "/")
 	parts := strings.Split(rel, "/")
 	if len(parts) < 1 || parts[0] == "" || rel == "" || rel == "." {
 		return false
@@ -1874,73 +2224,82 @@ func (fs *encryptedBoxAwareWebdavFS) isEncryptedBoxPath(name string) bool {
 	if len(parts) >= 2 && parts[0] == "data" && model.IsEncryptedBox(parts[1]) {
 		return true
 	}
-	// 防止 symlink 绕过：解析最长已存在父路径的符号链接后再次检查
-	absPath := filepath.Join(util.WorkspaceDir, name)
-	if resolved := util.ResolveLongestExistingParent(absPath); resolved != absPath {
-		resolvedRel, _ := filepath.Rel(util.WorkspaceDir, resolved)
-		resolvedRel = filepath.ToSlash(resolvedRel)
-		resolvedParts := strings.Split(resolvedRel, "/")
-		if len(resolvedParts) >= 1 && resolvedParts[0] == "temp" {
-			return true
+
+	// 大小写不敏感的文件系统、Windows 8.3 短名和符号链接都能用不同拼写指向同一目录，
+	// 因此沿真实路径逐级向上按文件身份比较，而不是比较路径字符串；工作空间之上不会再有 temp/ 或笔记本目录
+	cache := webdavGuardCacheFrom(ctx)
+	workspaceInfo, tempInfo, dataInfo := cache.dirs()
+	p := util.ResolveLongestExistingParent(filepath.Join(util.WorkspaceDir, filepath.FromSlash(rel)))
+	var child string
+	var childInfo os.FileInfo
+	for {
+		if info, err := os.Stat(p); err == nil {
+			if nil != tempInfo && os.SameFile(info, tempInfo) {
+				return true
+			}
+			if nil != dataInfo && nil != childInfo && os.SameFile(info, dataInfo) && cache.isEncryptedBoxDir(child, childInfo) {
+				return true
+			}
+			if nil != workspaceInfo && os.SameFile(info, workspaceInfo) {
+				return false
+			}
+			child, childInfo = p, info
 		}
-		if len(resolvedParts) >= 2 && resolvedParts[0] == "data" && model.IsEncryptedBox(resolvedParts[1]) {
-			return true
+		parent := filepath.Dir(p)
+		if parent == p {
+			return false
 		}
+		p = parent
 	}
-	return false
+}
+
+// isDataDir 判断目标是否为 data/ 本身；整体删除或移走 data/ 会连同加密笔记本一起删除或移走。
+func (fs *encryptedBoxAwareWebdavFS) isDataDir(ctx context.Context, name string) bool {
+	_, _, dataInfo := webdavGuardCacheFrom(ctx).dirs()
+	if nil == dataInfo {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(util.WorkspaceDir, filepath.FromSlash(path.Clean("/"+name))))
+	return err == nil && os.SameFile(info, dataInfo)
 }
 
 func (fs *encryptedBoxAwareWebdavFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
-	if fs.isEncryptedBoxPath(name) {
+	if fs.isEncryptedBoxPath(ctx, name) {
 		return os.ErrPermission
 	}
 	return fs.inner.Mkdir(ctx, name, perm)
 }
 
 func (fs *encryptedBoxAwareWebdavFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
-	if fs.isEncryptedBoxPath(name) {
+	if fs.isEncryptedBoxPath(ctx, name) {
 		return nil, os.ErrPermission
 	}
 	return fs.inner.OpenFile(ctx, name, flag, perm)
 }
 
 func (fs *encryptedBoxAwareWebdavFS) RemoveAll(ctx context.Context, name string) error {
-	if fs.isEncryptedBoxPath(name) {
+	if fs.isEncryptedBoxPath(ctx, name) || fs.isDataDir(ctx, name) {
 		return os.ErrPermission
 	}
 	return fs.inner.RemoveAll(ctx, name)
 }
 
 func (fs *encryptedBoxAwareWebdavFS) Rename(ctx context.Context, oldName, newName string) error {
-	if fs.isEncryptedBoxPath(oldName) || fs.isEncryptedBoxPath(newName) {
+	if fs.isEncryptedBoxPath(ctx, oldName) || fs.isEncryptedBoxPath(ctx, newName) || fs.isDataDir(ctx, oldName) || fs.isDataDir(ctx, newName) {
 		return os.ErrPermission
 	}
 	return fs.inner.Rename(ctx, oldName, newName)
 }
 
 func (fs *encryptedBoxAwareWebdavFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
-	if fs.isEncryptedBoxPath(name) {
+	if fs.isEncryptedBoxPath(ctx, name) {
 		return nil, os.ErrPermission
 	}
 	return fs.inner.Stat(ctx, name)
 }
 
 func serveWebDAV(ginServer *gin.Engine) {
-	// 自定义 WebDAV 文件系统包装——拒绝加密笔记本的所有访问
-	// 加密笔记本的读写必须通过 assets/serve 路由的 box-aware + 解密流程，
-	// WebDAV 直接访问原始文件系统会绕过所有这些安全控制
-	encBoxAwareFS := &encryptedBoxAwareWebdavFS{inner: webdav.Dir(util.WorkspaceDir)}
-	handler := webdav.Handler{
-		Prefix:     "/webdav/",
-		FileSystem: encBoxAwareFS,
-		LockSystem: webdav.NewMemLS(),
-		Logger: func(r *http.Request, err error) {
-			if nil != err {
-				logging.LogErrorf("WebDAV [%s %s]: %s", r.Method, r.URL.String(), err.Error())
-			}
-			// logging.LogDebugf("WebDAV [%s %s]", r.Method, r.URL.String())
-		},
-	}
+	handler := newWebDAVHandler()
 
 	ginGroup := ginServer.Group("/webdav", model.CheckAuth, model.CheckAdminRole)
 	// ginGroup.Any NOT support extension methods (PROPFIND etc.)
@@ -1965,11 +2324,7 @@ func serveWebDAV(ginServer *gin.Engine) {
 }
 
 func serveCalDAV(ginServer *gin.Engine) {
-	// REF: https://github.com/emersion/hydroxide/blob/master/carddav/carddav.go
-	handler := caldav.Handler{
-		Backend: &model.CalDavBackend{},
-		Prefix:  model.CalDavPrincipalsPath,
-	}
+	handler := model.NewCalDAVHandler()
 
 	ginServer.Match(CalDavMethods, "/.well-known/caldav", func(c *gin.Context) {
 		// logging.LogDebugf("CalDAV -> [%s] %s", c.Request.Method, c.Request.URL.String())
@@ -1985,6 +2340,7 @@ func serveCalDAV(ginServer *gin.Engine) {
 				http.MethodPut,
 				http.MethodDelete,
 				MethodMkCol,
+				MethodMkCalendar,
 				MethodCopy,
 				MethodMove,
 				MethodLock,
@@ -2000,11 +2356,7 @@ func serveCalDAV(ginServer *gin.Engine) {
 }
 
 func serveCardDAV(ginServer *gin.Engine) {
-	// REF: https://github.com/emersion/hydroxide/blob/master/carddav/carddav.go
-	handler := carddav.Handler{
-		Backend: &model.CardDavBackend{},
-		Prefix:  model.CardDavPrincipalsPath,
-	}
+	handler := model.NewCardDAVHandler()
 
 	ginServer.Match(CardDavMethods, "/.well-known/carddav", func(c *gin.Context) {
 		// logging.LogDebugf("CardDAV [/.well-known/carddav]")
@@ -2028,7 +2380,6 @@ func serveCardDAV(ginServer *gin.Engine) {
 				return
 			}
 		}
-		// TODO: Can't handle Thunderbird's PROPFIND request with prop <current-user-privilege-set/>
 		handler.ServeHTTP(c.Writer, c.Request)
 		// logging.LogDebugf("CardDAV <- [%s] %v", c.Request.Method, c.Writer.Status())
 	})
@@ -2054,11 +2405,22 @@ func corsMiddleware() gin.HandlerFunc {
 	allowWebDavMethods := strings.Join(WebDavMethods, ", ")
 	allowCalDavMethods := strings.Join(CalDavMethods, ", ")
 	allowCardDavMethods := strings.Join(CardDavMethods, ", ")
+	wallpaperPath := apicontract.SystemGetLockScreenWallpaper.Definition().Path
+	oidcCallbackPath := apicontract.SystemOIDCCallback.Definition().Path
 
 	return func(c *gin.Context) {
+		// 壁纸由登录页同源加载，OIDC 回调由浏览器直接导航，两者都不授予跨源读取权限。
+		if c.Request.URL.Path == wallpaperPath || c.Request.URL.Path == oidcCallbackPath {
+			if c.Request.Method == http.MethodOptions {
+				c.AbortWithStatus(http.StatusNoContent)
+				return
+			}
+			c.Next()
+			return
+		}
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Credentials", "true")
-		c.Header("Access-Control-Allow-Headers", "origin, Content-Length, Content-Type, Authorization")
+		c.Header("Access-Control-Allow-Headers", "origin, Content-Length, Content-Type, Authorization, X-SiYuan-App-ID")
 		c.Header("Access-Control-Allow-Private-Network", "false")
 
 		if strings.HasPrefix(c.Request.RequestURI, "/webdav") {

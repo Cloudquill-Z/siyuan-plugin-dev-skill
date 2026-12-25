@@ -1,129 +1,96 @@
 # Official Feature Patterns
 
-Use this file when implementing plugin features that should feel native or mirror an official SiYuan behavior.
+Use this file when implementing plugin features that should feel native or mirror an official SiYuan behavior. Always check the listed files in `assets/siyuan-source/` (or live upstream via `scripts/fetch-upstream.py`) before inventing custom markup or abstractions.
 
-## Native UI And Lifecycle
+## Native UI, Lifecycle & Settings Windows
 
 - Put commands, settings setup, storage reads, and non-layout listeners in `onload()`.
 - Put `addTopBar()`, `addStatusBar()`, docks, tabs, and layout-dependent DOM work in `onLayoutReady()`.
 - Put manual listener, observer, timer, and kernel RPC handler cleanup in `onunload()`.
-- Prefer SiYuan classes such as `b3-button`, `b3-label`, `b3-menu__item`, `fn__flex`, `fn__space`, and theme variables before custom styling.
+- For `"settingsWindow": true`, check `document.body.classList.contains("body--settings")` to skip main-window registrations, keep `super.openSetting()` if overriding `openSetting()`, and avoid relying on main-window DOM/styles.
+- Respect light/dark themes and desktop compact density (`:root[data-ui-density="compact"]`, `--b3-ui-*`).
 
 Official files:
-
-- `app/src/plugin/index.ts`
-- `app/src/plugin/loader.ts`
-- `app/src/plugin/lifecycle.ts`
-- `app/src/plugin/uninstall.ts`
-- `app/src/assets/scss/`
+- `app/src/plugin/index.ts`, `loader.ts`, `lifecycle.ts`, `uninstall.ts`, `settingsApp.ts`
+- `app/src/assets/scss/base.scss`, `app/src/assets/scss/util/_density.scss`, `app/src/assets/scss/util/_function.scss`
 
 ## Settings
 
-Use the plugin `Setting` helper for simple plugin settings. For richer native settings layout, inspect official setting builders and row patterns before inventing markup.
+Use `Setting` (`new Setting({ openInWindow?: boolean, ... })`) for plugin settings. For native row markup, use `b3-label config-item` (note `config-wrap` was removed in v3.8.3).
 
 Official files:
-
 - `app/src/plugin/Setting.ts`
-- `app/src/config/setting/builder.ts`
-- `app/src/config/setting/item.ts`
-- `app/src/config/setting/control.ts`
-- `app/src/config/setting/mount.ts`
+- `app/src/config/setting/builder.ts`, `item.ts`, `control.ts`, `mount.ts`, `nativeWindow.ts`, `windowContext.ts`
 
 ## Menus
 
-Use plugin `Menu` for focused custom menus and `eventBus.on("open-menu-*")` for adding entries to official menus. Inspect official menu files for item labels, separators, accelerators, and submenu structure.
+- Use `Menu` / `Menu.toggle()` for custom menus.
+- Use `addTopBar({ contextMenu })` for desktop top-bar right-click actions.
+- Use `openDocTreeMenu()` (v3.8.10+) to open native document/notebook context menus without mutating doc tree selection.
+- Use `eventBus.on("open-menu-*")` to inject entries into official menus.
+- Note breaking rename (v3.8.12 `#21544`): desktop main menu button ID and `common-menu-*` name changed from `barWorkspace` → **`barMainMenu`** (`Constants.MENU_BAR_MAIN_MENU`).
 
 Official files:
+- `app/src/plugin/Menu.ts`, `EventBus.ts`, `openDocTreeMenu.ts`, `topBarContextMenu.ts`
+- `app/src/menus/Menu.ts`, `mainMenu.ts`, `block.ts`, `protyle.ts`, `commonMenuItem.ts`, `topBar.ts`, `navigation.ts`
 
-- `app/src/plugin/Menu.ts`
-- `app/src/plugin/EventBus.ts`
-- `app/src/menus/Menu.ts`
-- `app/src/menus/block.ts`
-- `app/src/menus/protyle.ts`
-- `app/src/menus/commonMenuItem.ts`
+## Dialogs, Bottom Sheets, Pickers & Messages
 
-## Dialogs And Messages
-
-Use `Dialog`, `confirm`, `showMessage`, and `hideMessage` from the `siyuan` export surface. Match official dialog action/footer structure for native look and keyboard behavior.
+Use exported native helpers from `"siyuan"` instead of custom modals:
+- `Dialog`, `openMobileSheetDialog`, `confirm(options)`, `openInputDialog`, `showMessage`, `hideMessage`
+- `openColorPicker`, `openDatePicker`, `openAssetPicker`, `openEmoji`, `openAttributePanel`
 
 Official files:
+- `app/src/dialog/index.ts`, `adaptiveDialog.ts`, `confirmDialog.ts`, `inputDialog.ts`, `message.ts`
+- `app/src/plugin/API.ts`, `petal/siyuan.d.ts`
 
-- `app/src/dialog/index.ts`
-- `app/src/dialog/confirmDialog.ts`
-- `app/src/dialog/message.ts`
-- `app/src/plugin/API.ts`
+## Dock, Tab & Navigation History
 
-## Dock And Tab
-
-Use `addDock()` for persistent side panels and `addTab()` for larger custom work areas. Keep the `type` stable, because SiYuan prefixes it with the plugin name and stores layout/keymap state against it.
-
-Official files:
-
-- `app/src/plugin/index.ts`
-- `app/src/plugin/loader.ts`
-- `app/src/layout/dock/Custom.ts`
-- `app/src/layout/dock/index.ts`
-- `app/src/layout/Tab.ts`
-- `app/src/layout/Model.ts`
-
-## Protyle And Editor Behavior
-
-Prefer exported plugin APIs first. When behavior needs to mirror the editor, inspect the relevant Protyle implementation and adapt only the minimum pattern. Do not mutate `.sy` files directly for normal plugin actions; use kernel APIs or editor transactions.
+- `addDock()` for persistent side panels; `toggleLeftDock`/`toggleRightDock`/`toggleBottomDock` and `is*DockVisible` to control/query panel state.
+- `addTab()` for custom work areas; keep `type` stable (SiYuan prefixes it with `plugin.name`).
+- For custom tabs with internal views/routes on desktop (v3.9.1+), integrate with SiYuan's back/forward navigation using `addTab({ onHistoryRestore })`, `pushNavigationHistory()`, and `replaceNavigationHistory()`.
 
 Official files:
+- `app/src/plugin/index.ts`, `loader.ts`, `tabHistory.ts`, `customTabOwner.ts`
+- `app/src/layout/dock/Custom.ts`, `index.ts`, `panel.ts`, `pluginDockState.ts`
+- `app/src/layout/Tab.ts`, `Model.ts`
 
-- `app/src/plugin/ProtyleMethod.ts`
-- `app/src/plugin/API.ts`
-- `app/src/protyle/method.ts`
-- `app/src/protyle/wysiwyg/transaction.ts`
-- `app/src/protyle/util/selection.ts`
-- `app/src/protyle/util/insertHTML.ts`
-- `app/src/protyle/toolbar/`
+## Protyle, Editor Insertion & Commands
 
-## Data, Files, And API Calls
-
-Use frontend `fetchPost`, `fetchSyncPost`, and `fetchGet` for standard kernel APIs. Use plugin `loadData`, `saveData`, and `removeData` for plugin-scoped storage in `/data/storage/petal/<plugin-name>/`.
+- For inserting Markdown/HTML at the user's current or remembered cursor safely, use `insertContent({ data, dataType?, editor?, range? })` (v3.8.8+) rather than poking Protyle DOM directly.
+- For async operations that must insert back into an earlier caret position, use `protyle.trackRange()` / `resolveTrackedRange()` / `releaseTrackedRange()` (v3.8.3+).
+- Do NOT call removed `Protyle.updateTransaction` (removed v3.8.8); use `protyle.updateTransactionElement(element, oldHTML)`.
+- For commands, prefer unified `ICommand` context (`when`, `enabled`, `execute` with `ICommandContext`) so commands work consistently in the Command Palette and shortcuts.
+- For dynamic editor toolbar items, use `addToolbarItem()` / `removeToolbarItem()`.
+- For editor breadcrumb buttons and custom `;;;<plugin>/<type>` blocks, use `addBreadcrumbButton()` and `this.customBlockRenders[type] = { render }`.
+- Never mutate `.sy` files directly or split document `hpath` on `/` (v3.8.9+ allows `/` in document titles).
 
 Official files:
+- `app/src/plugin/insertContent.ts`, `commandAdapter.ts`, `toolbarItem.ts`, `breadcrumbButton.ts`, `customBlockRender.ts`, `ProtyleMethod.ts`
+- `app/src/protyle/index.ts`, `method.ts`, `wysiwyg/transaction.ts`, `util/selection.ts`, `util/insertHTML.ts`, `toolbar/index.ts`, `toolbar/defaults.ts`
 
-- `app/src/plugin/API.ts`
-- `app/src/plugin/index.ts`
-- `app/src/util/fetch.ts`
-- `docs/API.md`
-- `docs/API.zh-CN.md`
+## Data, Publishing Service & API Contracts
+
+- Standard kernel APIs: `fetchPost`, `fetchSyncPost`, `fetchGet`. Always check both HTTP status and `code === 0`. Do not blindly retry side-effecting writes after timeout without verifying outcome.
+- Kernel API contracts (v3.8.11+): JSON requests are capped at **32 MiB** (64 KiB for `loginAuth`), max 32 nesting levels; exceeding returns `code: -1`. See `docs/API-CONTRACTS.md`.
+- Private plugin storage: `loadData`, `saveData`, `removeData` under `/data/storage/petal/<plugin-name>/` (synced across devices; split large files and clear `this.data[key]` before re-reading in `onDataChanged`).
+- Public publishing-service snapshots (v3.8.4+): declare `publish.resources` and `publish.data` in `plugin.json`; use `savePublishData` (admin) and `loadPublishData` (visitors). Never fall back to private storage on 403/404.
+
+Official files:
+- `app/src/plugin/index.ts`, `app/src/util/fetch.ts`
+- `docs/API.md`, `docs/API.zh-CN.md`, `docs/PLUGIN-PUBLISH.md`, `docs/API-CONTRACTS.md`
 
 ## Kernel Plugin Features
 
-Add `kernel.js` only for features that need kernel-side runtime behavior: JSON-RPC bridge, agent capabilities, private local HTTP/WebSocket/SSE handlers, storage watchers, or long-running local logic.
+Add `kernel.js` only when kernel-side runtime behavior is genuinely needed (JSON-RPC, kernel agent capabilities, private HTTP/WS/SSE routes, storage watchers, Web Crypto / background logic).
 
 Official files:
+- `kernel/plugin/plugin.go`, `sandbox.go`, `api_rpc.go`, `api_agent.go`, `api_storage.go`, `api_client.go`, `api_crypto.go`, `api_server.go`, `server.go`
+- `petal/kernel.d.ts`, `kernel/model/plugin.go`, `kernel/api/plugin.go`
 
-- `kernel/plugin/plugin.go`
-- `kernel/plugin/api_rpc.go`
-- `kernel/plugin/api_agent.go`
-- `kernel/plugin/api_storage.go`
-- `kernel/plugin/api_server.go`
-- `kernel/plugin/rpc.go`
-- `kernel/model/plugin.go`
+## Manifest & Bazaar Compatibility
 
-## Breadcrumb Buttons And Custom Block Renderers
-
-Use `addBreadcrumbButton()` for editor-scoped actions and `this.customBlockRenders[type] = {render}` for custom `;;;<plugin>/<type>` block rendering. For fullscreen toggles, prefer the Protyle instance `setFullscreen()` / `isFullscreen()` API.
+Keep `frontends`, `backends`, `kernels`, `minAppVersion`, `settingsWindow`, and `publish` accurate and minimal.
 
 Official files:
-
-- `app/src/plugin/breadcrumbButton.ts`
-- `app/src/plugin/breadcrumbButtonRegistry.ts`
-- `app/src/plugin/customBlockRender.ts`
-- `app/src/plugin/index.ts`
-
-## Manifest And Bazaar Compatibility
-
-Keep `frontends`, `backends`, and `kernels` no broader than the APIs used. Include `kernels` only when the package ships `kernel.js`.
-
-Official files:
-
-- `kernel/bazaar/package.go`
-- `kernel/bazaar/plugin.go`
-- `kernel/model/plugin.go`
-
+- `kernel/bazaar/package.go`, `kernel/bazaar/plugin.go`, `kernel/model/plugin.go`

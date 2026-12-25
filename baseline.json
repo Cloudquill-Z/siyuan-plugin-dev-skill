@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "syncedAt": "2026-12-25",
+  "siyuan": {
+    "repo": "siyuan-note/siyuan",
+    "version": "v3.9.1",
+    "commit": "44355b20959fb68dae34639cb940563c0486c399",
+    "publishedAt": "2026-12-24T16:55:38Z"
+  },
+  "petal": {
+    "repo": "siyuan-note/petal",
+    "npmPackage": "siyuan",
+    "version": "v1.3.1",
+    "npmVersion": "1.3.1",
+    "commit": "984b1b31061e5540028e1e0be4fe60f5150a940a"
+  },
+  "pluginSample": {
+    "repo": "siyuan-note/plugin-sample",
+    "release": "v0.5.2",
+    "commit": "6b9b46d98a13dbf9e7c6f8f4e6b32742c6ee2194",
+    "commitDate": "2026-12-20T14:18:52Z"
+  },
+  "pluginSampleViteSvelte": {
+    "repo": "siyuan-note/plugin-sample-vite-svelte",
+    "release": "v0.5.0",
+    "commit": "1f5f90aa10d744ba9ebce89ead0d74c5b025c34c",
+    "commitDate": "2026-12-21T11:26:34Z"
+  },
+  "bazaar": {
+    "repo": "siyuan-note/bazaar",
+    "commit": "09d3620de54b52fed66b6fc390f1c7983151e193",
+    "commitDate": "2026-12-25T12:15:17Z"
+  },
+  "pluginKits": {
+    "npmPackage": "@frostime/siyuan-plugin-kits",
+    "npmVersion": "1.8.0"
+  },
+  "snapshot": {
+    "path": "assets/siyuan-source",
+    "policy": "curated-non-test",
+    "excludePatterns": [
+      "*.test.ts",
+      "*.dom.test.ts",
+      "*_test.go",
+      "testdata/*",
+      "*/testdata/*",
+      ".DS_Store"
+    ],
+    "siyuanPaths": [
+      "app/src/plugin",
+      "app/src/dialog",
+      "app/src/config/setting",
+      "app/src/menus/Menu.ts",
+      "app/src/menus/mainMenu.ts",
+      "app/src/menus/commonMenuItem.ts",
+      "app/src/menus/block.ts",
+      "app/src/menus/protyle.ts",
+      "app/src/menus/navigation.ts",
+      "app/src/menus/dock.ts",
+      "app/src/menus/tab.ts",
+      "app/src/menus/topBar.ts",
+      "app/src/menus/statusBar.ts",
+      "app/src/layout/Tab.ts",
+      "app/src/layout/Model.ts",
+      "app/src/layout/topBar.ts",
+      "app/src/layout/status.ts",
+      "app/src/layout/tabUtil.ts",
+      "app/src/layout/getAll.ts",
+      "app/src/layout/util.ts",
+      "app/src/layout/dock/Custom.ts",
+      "app/src/layout/dock/index.ts",
+      "app/src/layout/dock/panel.ts",
+      "app/src/layout/dock/pluginDockState.ts",
+      "app/src/layout/dock/agent/frontendCapabilities.ts",
+      "app/src/editor/util.ts",
+      "app/src/editor/openLink.ts",
+      "app/src/protyle/index.ts",
+      "app/src/protyle/method.ts",
+      "app/src/protyle/wysiwyg/transaction.ts",
+      "app/src/protyle/util/selection.ts",
+      "app/src/protyle/util/insertHTML.ts",
+      "app/src/protyle/toolbar/index.ts",
+      "app/src/protyle/toolbar/defaults.ts",
+      "app/src/types/index.d.ts",
+      "app/src/types/protyle.d.ts",
+      "app/src/types/config.d.ts",
+      "app/src/util/fetch.ts",
+      "app/src/util/functions.ts",
+      "app/src/util/pathName.ts",
+      "app/src/assets/scss/base.scss",
+      "app/src/assets/scss/util",
+      "kernel/plugin",
+      "kernel/bazaar/package.go",
+      "kernel/bazaar/plugin.go",
+      "kernel/model/plugin.go",
+      "kernel/api/router.go",
+      "kernel/api/plugin.go",
+      "kernel/server/serve.go",
+      "kernel/util/builtin_skills/siyuan-plugin-development",
+      "docs/API.md",
+      "docs/API.zh-CN.md",
+      "docs/PLUGIN-PUBLISH.md",
+      "docs/API-CONTRACTS.md",
+      "docs/SY-FORMAT.md",
+      "docs/WORKSPACE.md"
+    ],
+    "petalFiles": [
+      "siyuan.d.ts",
+      "kernel.d.ts"
+    ],
+    "pluginSampleFiles": [
+      "AGENTS.md",
+      "plugin.json",
+      "package.json",
+      "src/index.ts",
+      "src/kernel.ts"
+    ]
+  }
+}

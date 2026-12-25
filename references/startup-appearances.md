@@ -1,10 +1,10 @@
 # Startup Appearances
 
-Use this file when a plugin should provide a custom startup screen (boot appearance). Available since SiYuan v3.8.2. The user picks the appearance in <kbd>Settings</kbd> - <kbd>Appearance</kbd> - <kbd>Startup appearance</kbd>; the selection is device-local after restart, and a plugin must not modify it proactively. No plugin code runs during startup — SiYuan only scans the declared resources.
+Use this file when a plugin provides a custom startup screen (boot appearance). Available since SiYuan **v3.8.2** (verified unchanged in v3.9.1). The user selects the appearance in <kbd>Settings</kbd> - <kbd>Appearance</kbd> - <kbd>Startup appearance</kbd>; the selection is device-local after restart, and a plugin must not modify it proactively. No plugin code runs during startup — SiYuan only scans the declared resources.
 
 ## Declaration
 
-Declare the appearance IDs in `plugin.json` and ship one directory per ID:
+Declare appearance IDs in `plugin.json` and ship one directory per ID:
 
 ```json
 { "bootAppearances": ["sunrise", "night-sky"] }
@@ -58,9 +58,10 @@ boot-appearances/
 }
 ```
 
+- `displayName` prefers BCP 47 tags (`zh-CN`, `en`, etc., with `default` required); SiYuan also falls back to legacy underscore keys (`zh_CN`) for compatibility.
 - The `layers` array order is the visual stacking order.
 - `fit`: `cover` (default), `contain`, `fill`, `none`, `scale-down`. `position`: `center` (default), `top`, `right`, `bottom`, `left`, `top-left`, `top-right`, `bottom-right`, `bottom-left`.
-- `style.css` runs inside a non-interactive sandboxed frame and can target generated elements with `[data-layer="<id>"]`; relative `url()` values resolve from the stylesheet directory. JavaScript, arbitrary HTML, audio, custom fonts, and external URLs are not supported; CSS subresources are limited by CSP and the resource route.
+- `style.css` runs inside a non-interactive sandboxed frame and can target generated elements with `[data-layer="<id>"]`; relative `url()` values resolve from the stylesheet directory. JavaScript, arbitrary HTML, audio, custom fonts, and external URLs are not supported; CSS subresources are restricted by CSP and the resource route.
 - `officialUI.showLogo` and `showDetails` default to `true`; omitted colors fall back to the built-in startup page colors.
 
 ## Validation Rules

@@ -1,5 +1,5 @@
 import {Tab} from "./Tab";
-import {getInstanceById, newModelByInitData, saveLayout} from "./util";
+import {getInstanceById, newModelByInitData, resizeTopBar, saveLayout} from "./util";
 import {getAllModels, getAllTabs, getAllWnds} from "./getAll";
 import {hideAllElements, hideElements} from "../protyle/ui/hideElements";
 import {pdfResize} from "../asset/renderAssets";
@@ -25,30 +25,111 @@ import {Constants} from "../constants";
 import {fetchPost} from "../util/fetch";
 import {isWindow} from "../util/functions";
 import {Wnd} from "./Wnd";
+import {requestResponsiveDockLayout} from "./dock/responsive";
+import {cloneSearchConfig} from "../search/config";
+import {fitAndroidTabletTabs, getAndroidTabletTabBounds} from "./androidTabletInsets";
+import {setAndroidTabletTabStripGap} from "./androidTabletTabStrip";
+
+const MIN_TAB_DRAG_WIDTH = 24;
+const tabDragResizeTargets = new Set<HTMLElement>();
+let tabDragResizeObserver: ResizeObserver;
+let tabDragResizeFrame: number;
+
+const observeTabDragResize = (targets: HTMLElement[]) => {
+    if (targets.length && !tabDragResizeObserver) {
+        tabDragResizeObserver = new ResizeObserver(() => {
+            if (tabDragResizeFrame !== undefined) return;
+            tabDragResizeFrame = requestAnimationFrame(() => {
+                tabDragResizeFrame = undefined;
+                setTabPosition(true);
+            });
+        });
+    }
+    const nextTargets = new Set(targets);
+    tabDragResizeTargets.forEach(element => {
+        if (nextTargets.has(element)) return;
+        tabDragResizeObserver.unobserve(element);
+        tabDragResizeTargets.delete(element);
+    });
+    nextTargets.forEach(element => {
+        if (tabDragResizeTargets.has(element)) return;
+        tabDragResizeObserver.observe(element);
+        tabDragResizeTargets.add(element);
+    });
+};
 
 export const setTabPosition = (onlyPadding = false, onlyClear = false) => {
     const isWindowMode = isWindow();
+    const fused = window.siyuan.config.appearance.hideToolbar;
+    const toolbarDragElement = document.getElementById("drag");
+    const toolbar = toolbarDragElement?.parentElement;
+    const gap = toolbar && !isWindowMode && document.documentElement.dataset.frontend === "desktop" &&
+        document.body.matches(".body--windows, .body--linux, .body--mac") && toolbar.querySelector<HTMLElement>(".toolbar__window-gap");
     const wndsTemp: Wnd[] = [];
     if (isWindowMode) {
         getAllWnds(window.siyuan.layout.layout, wndsTemp);
-    } else if (window.siyuan.config.appearance.hideToolbar || onlyClear) {
-        if (!window.siyuan.layout.centerLayout) {
-            return;
-        }
+    } else if ((fused || onlyClear) && window.siyuan.layout.centerLayout) {
         getAllWnds(window.siyuan.layout.centerLayout, wndsTemp);
     }
 
+    const tabDrags = gap && fused ? wndsTemp.map(item => item.headersElement.parentElement
+        .querySelector<HTMLElement>(".item--readonly .fn__flex-1")).filter(Boolean) : [];
+    observeTabDragResize(tabDrags);
+    if (gap && !tabDrags.length) gap.removeAttribute("data-tab-drag-available");
     if (wndsTemp.length === 0) {
         return;
     }
 
     const centerRect = (isWindowMode ? window.siyuan.layout.layout : window.siyuan.layout.centerLayout).element.getBoundingClientRect();
-    const toolbarDragElement = document.getElementById("drag");
+    if (!tabDrags.length) {
+        positionTabHeaders(wndsTemp, centerRect, toolbarDragElement, isWindowMode, onlyPadding);
+        return;
+    }
+
+    // 按不含兜底留白的布局测量，避免兜底区本身缩窄页签，让拖拽区无法恢复。
+    const gapWasVisible = gap.getBoundingClientRect().width > 0;
+    const scrollPositions = gapWasVisible ? wndsTemp.map(({headersElement}) => headersElement.scrollLeft) : [];
+    gap.setAttribute("data-tab-drag-available", "");
+    if (gapWasVisible && toolbar.querySelector('[data-hide="true"]')) resizeTopBar();
+    positionTabHeaders(wndsTemp, centerRect, toolbarDragElement, isWindowMode, onlyPadding);
+    const toolbarRect = toolbarDragElement.getBoundingClientRect();
+    if (tabDrags.some(element => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.height > 0 && rect.top < toolbarRect.bottom && rect.bottom > toolbarRect.top &&
+            style.visibility === "visible" && style.getPropertyValue("-webkit-app-region") === "drag" &&
+            Math.min(rect.right, toolbarRect.right) - Math.max(rect.left, toolbarRect.left) >= MIN_TAB_DRAG_WIDTH;
+    })) return;
+
+    gap.removeAttribute("data-tab-drag-available");
+    if (gap.getBoundingClientRect().width === 0) return;
+    if (toolbar.scrollWidth > toolbar.clientWidth + 2) resizeTopBar();
+    positionTabHeaders(wndsTemp, centerRect, toolbarDragElement, isWindowMode, true);
+    scrollPositions.forEach((left, index) => {
+        const {headersElement} = wndsTemp[index];
+        if (headersElement.scrollLeft !== left) headersElement.scrollLeft = left;
+    });
+};
+
+const positionTabHeaders = (wndsTemp: Wnd[], centerRect: DOMRect, toolbarDragElement: HTMLElement, isWindowMode: boolean,
+                            onlyPadding: boolean) => {
     const toolbarDragRect = toolbarDragElement?.getBoundingClientRect() || {left: 0, right: 0};
+    const tabletCutout = !isWindowMode && document.documentElement.hasAttribute("data-android-tablet-cutout");
+    const toolbar = toolbarDragElement?.parentElement;
+    if (tabletCutout && toolbar) {
+        const top = toolbar.getBoundingClientRect().top;
+        const rows = window.siyuan.config.appearance.hideToolbar ? wndsTemp.map(item => {
+            const element = item.headersElement.parentElement;
+            element.classList.remove("fn__none");
+            return element.getBoundingClientRect();
+        }).filter(rect => Math.abs(rect.top - top) < 1) : [];
+        fitAndroidTabletTabs(rows, toolbarDragRect);
+    }
     if (toolbarDragElement) {
         toolbarDragElement.style.setProperty("--b3-toolbar-drag-left", "8px");
         toolbarDragElement.style.setProperty("--b3-toolbar-drag-right", "8px");
     }
+    const harmonyWindowControls = !isWindowMode && document.documentElement.hasAttribute("data-harmony-window-controls");
     wndsTemp.forEach(item => {
         const headerElement = item.headersElement.parentElement;
         // empty
@@ -56,10 +137,25 @@ export const setTabPosition = (onlyPadding = false, onlyClear = false) => {
             headerElement.classList.remove("fn__none");
         }
         const headerRect = headerElement.getBoundingClientRect();
+        const atTop = tabletCutout && toolbar && window.siyuan.config.appearance.hideToolbar
+            ? Math.abs(headerRect.top - toolbar.getBoundingClientRect().top) < 1
+            : headerRect.top <= 0;
+        if (tabletCutout || headerElement.hasAttribute("data-android-tablet-top-row")) {
+            headerElement.toggleAttribute("data-android-tablet-top-row", tabletCutout && atTop);
+        }
+        headerElement.classList.toggle("layout-tab-row--harmony-controls", harmonyWindowControls && headerRect.top <= 0);
         headerElement.style.paddingLeft = "";
+        headerElement.style.paddingRight = "";
         (headerElement.lastElementChild as HTMLElement).style.marginRight = "";
         headerElement.style.visibility = "";
-        if (headerRect.top <= 0) {
+        const actions = headerElement.lastElementChild as HTMLElement;
+        const tabletBounds = tabletCutout && atTop &&
+            getAndroidTabletTabBounds(headerRect, toolbarDragRect, parseFloat(getComputedStyle(actions).minWidth) || 71);
+        if (tabletBounds) {
+            headerElement.style.paddingLeft = Math.max(0, tabletBounds.left - headerRect.left) + "px";
+            (headerElement.lastElementChild as HTMLElement).style.marginRight =
+                Math.max(0, headerRect.right - tabletBounds.right) + "px";
+        } else if (atTop) {
             // header padding
             if (isWindowMode) {
                 if (headerRect.left === 0) {
@@ -74,22 +170,30 @@ export const setTabPosition = (onlyPadding = false, onlyClear = false) => {
             }
 
             if (isWindowMode) {
-                if (headerRect.right === centerRect.right) {
-                    (headerElement.lastElementChild as HTMLElement).style.marginRight = document.querySelector(".toolbar__window").clientWidth - 4 + "px";
+                const toolbarRect = document.querySelector(".toolbar__window")?.getBoundingClientRect();
+                if (toolbarRect && headerRect.right > toolbarRect.left) {
+                    headerElement.style.paddingRight = headerRect.right - toolbarRect.left + "px";
+                    if (headerElement.lastElementChild.getBoundingClientRect().right > toolbarRect.left + 0.5) {
+                        headerElement.style.paddingRight = "";
+                        headerElement.style.visibility = "hidden";
+                    }
                 }
             } else {
-                if (headerRect.right < toolbarDragRect.right && headerRect.right === centerRect.right) {
-                    toolbarDragElement.style.setProperty("--b3-toolbar-drag-right", toolbarDragRect.right - headerRect.right + "px");
-                } else if (headerRect.right > toolbarDragRect.right) {
+                const rightGap = toolbarDragRect.right - headerRect.right;
+                if (rightGap > 0 && headerRect.right === centerRect.right) {
+                    toolbarDragElement.style.setProperty("--b3-toolbar-drag-right", rightGap + "px");
+                }
+                if (rightGap < 0) {
                     // 不能取 clientWidth，因为设置了 min-width(64) 导致 clientWidth 大于实际宽度
-                    if (headerRect.right - toolbarDragRect.right + 64 > headerRect.width) {
+                    if (64 - rightGap > headerRect.width) {
                         headerElement.style.visibility = "hidden";
                     } else {
-                        (headerElement.lastElementChild as HTMLElement).style.marginRight = (headerRect.right - toolbarDragRect.right) + "px";
+                        (headerElement.lastElementChild as HTMLElement).style.marginRight = -rightGap + "px";
                     }
                 }
             }
         }
+        setAndroidTabletTabStripGap(item.headersElement, tabletBounds ? tabletBounds.gap : undefined);
 
         if (onlyPadding) {
             return;
@@ -98,7 +202,7 @@ export const setTabPosition = (onlyPadding = false, onlyClear = false) => {
         item.element.classList.remove("layout__wnd--right", "layout__wnd--left", "layout__wnd--center");
         (item.element.querySelector(".layout-tab-container") as HTMLElement).style.backgroundColor = "";
         const dragElement = headerElement.querySelector(".item--readonly .fn__flex-1") as HTMLElement;
-        if (headerRect.top <= 0) {
+        if (atTop) {
             // header transparent
             item.element.classList.add("layout__wnd--center");
             if (!isWindowMode) {
@@ -110,14 +214,20 @@ export const setTabPosition = (onlyPadding = false, onlyClear = false) => {
                 }
             }
             dragElement.parentElement.parentElement.style.minWidth = "56px";
-            dragElement.style.height = dragElement.parentElement.clientHeight + "px";
+            // 用 flex 拉伸撑满行高，跟随界面密度和覆盖层高度变化，避免写死像素后无法回缩。
+            dragElement.style.alignSelf = "stretch";
+            dragElement.style.height = "";
             (dragElement.style as CSSStyleDeclarationElectron).WebkitAppRegion = "drag";
         } else {
             dragElement.parentElement.parentElement.style.minWidth = "";
+            dragElement.style.alignSelf = "";
             dragElement.style.height = "";
             (dragElement.style as CSSStyleDeclarationElectron).WebkitAppRegion = "";
         }
     });
+    if (harmonyWindowControls) {
+        window.dispatchEvent(new Event("siyuan-harmony-tab-layout"));
+    }
 };
 
 export const getActiveTab = (wndActive = true) => {
@@ -192,12 +302,17 @@ export const switchTabByIndex = (index: number) => {
 };
 
 let resizeTimeout: number;
+let resizeSaveLayout = false;
 export const resizeTabs = (isSaveLayout = true) => {
+    resizeSaveLayout = resizeSaveLayout || isSaveLayout;
+    requestResponsiveDockLayout();
     hideAllElements(["gutter"]);
     clearTimeout(resizeTimeout);
     //  .layout .fn__flex-shrink {width .15s cubic-bezier(0, 0, .2, 1) 0ms} 时需要再次计算 padding
     // PDF 避免分屏多次调用后，页码跳转到1 https://github.com/siyuan-note/siyuan/issues/5646
     resizeTimeout = window.setTimeout(() => {
+        const shouldSaveLayout = resizeSaveLayout;
+        resizeSaveLayout = false;
         const models = getAllModels();
         models.editor.forEach((item) => {
             if (item.editor && item.editor.protyle &&
@@ -230,7 +345,7 @@ export const resizeTabs = (isSaveLayout = true) => {
         });
         pdfResize();
         hideAllElements(["gutter"]);
-        if (isSaveLayout) {
+        if (shouldSaveLayout) {
             saveLayout();
         }
     }, 200);
@@ -255,26 +370,26 @@ export const newCenterEmptyTab = (app: App) => {
     return new Tab({
         panel: `<div class="layout__empty">
     <img class="${!window.siyuan.config.readonly ? "fn__none" : ""}" src="/stage/icon.png" style="width: 256px;margin-top: -48px;">
-    <div class="b3-list" style="margin: 0 auto">
+    <div class="b3-list b3-list--background">
         <div class="b3-list-item" id="editorEmptySearch">
             <svg class="b3-list-item__graphic"><use xlink:href="#iconSearch"></use></svg>
             <span>${window.siyuan.languages.search}</span>
-            <span class="b3-list-item__meta">${updateHotkeyTip(window.siyuan.config.keymap.general.globalSearch.custom)}</span>
+            <kbd class="b3-list-item__meta fn__kbd">${updateHotkeyTip(window.siyuan.config.keymap.general.globalSearch.custom)}</kbd>
         </div>
         <div id="editorEmptyRecent" class="b3-list-item">
             <svg class="b3-list-item__graphic"><use xlink:href="#iconRecentDocs"></use></svg>
             <span>${window.siyuan.languages.recentDocs}</span>
-            <span class="b3-list-item__meta">${updateHotkeyTip(window.siyuan.config.keymap.general.recentDocs.custom)}</span>
+            <kbd class="b3-list-item__meta fn__kbd">${updateHotkeyTip(window.siyuan.config.keymap.general.recentDocs.custom)}</kbd>
         </div>
         <div id="editorEmptyHistory" class="b3-list-item${window.siyuan.config.readonly ? " fn__none" : ""}">
             <svg class="b3-list-item__graphic"><use xlink:href="#iconHistory"></use></svg>
             <span>${window.siyuan.languages.dataHistory}</span>
-            <span class="b3-list-item__meta">${updateHotkeyTip(window.siyuan.config.keymap.general.dataHistory.custom)}</span>
+            <kbd class="b3-list-item__meta fn__kbd">${updateHotkeyTip(window.siyuan.config.keymap.general.dataHistory.custom)}</kbd>
         </div>
         <div class="b3-list-item${window.siyuan.config.readonly ? " fn__none" : ""}" id="editorEmptyFile">
             <svg class="b3-list-item__graphic"><use xlink:href="#iconAddDoc"></use></svg>
             <span>${window.siyuan.languages.newFile}</span>
-            <span class="b3-list-item__meta">${updateHotkeyTip(window.siyuan.config.keymap.general.newFile.custom)}</span>
+            <kbd class="b3-list-item__meta fn__kbd">${updateHotkeyTip(window.siyuan.config.keymap.general.newFile.custom)}</kbd>
         </div>
         <div class="b3-list-item${window.siyuan.config.readonly ? " fn__none" : ""}" id="editorEmptyNewNotebook">
             <svg class="b3-list-item__graphic"><use xlink:href="#iconNewNoteBook"></use></svg>
@@ -414,7 +529,7 @@ export const copyTab = (app: App, tab: Tab) => {
                 model = new Search({
                     app,
                     tab: newTab,
-                    config: tab.model.config
+                    config: cloneSearchConfig(tab.model.config)
                 });
             } else if (tab.model instanceof Custom) {
                 const custom = tab.model as Custom;
@@ -456,47 +571,48 @@ const pushRootID = (rootIDs: string[], item: Tab) => {
     }
 };
 
-export const closeTabByType = (tab: Tab, type: "closeOthers" | "closeAll" | "other", tabs?: Tab[]) => {
-    const rootIDs: string[] = [];
+export const closeTabByType = async (tab: Tab, type: "closeOthers" | "closeAll" | "other", tabs?: Tab[]) => {
+    const wnd = tab.parent;
+    const closing: Promise<string[]>[] = [];
+    const focusRemainingTab = () => {
+        // A user may have switched tabs while title persistence was pending.
+        if (wnd.children.some(item => item.headElement?.classList.contains("item--focus"))) return;
+        const remaining = wnd.children.includes(tab) && tab.headElement ? tab :
+            [...wnd.children].reverse().find(item => item.headElement);
+        if (remaining) wnd.switchTab(remaining.headElement, true);
+    };
+    const close = async (item: Tab, animate: boolean) => {
+        const rootIDs: string[] = [];
+        pushRootID(rootIDs, item);
+        const closed = await item.parent.removeTab(item.id, true, animate);
+        if (closed) focusRemainingTab();
+        return closed ? rootIDs : [];
+    };
     if (type === "closeOthers") {
-        for (let index = 0; index < tab.parent.children.length; index++) {
-            const item = tab.parent.children[index];
+        // Closing may wait for title persistence or be blocked by an upload.
+        for (const item of [...tab.parent.children]) {
             if (item.id !== tab.id && item.headElement && !item.headElement.classList.contains("item--pin")) {
-                pushRootID(rootIDs, item);
-                item.parent.removeTab(item.id, true, false);
-                index--;
+                closing.push(close(item, false));
             }
         }
     } else if (type === "closeAll") {
-        for (let index = 0; index < tab.parent.children.length; index++) {
-            const item = tab.parent.children[index];
+        for (const item of [...tab.parent.children]) {
             if (item.headElement && !item.headElement.classList.contains("item--pin")) {
-                pushRootID(rootIDs, item);
-                item.parent.removeTab(item.id, true);
-                index--;
+                closing.push(close(item, true));
             }
         }
-    } else if (tabs.length > 0) {
-        for (let index = 0; index < tabs.length; index++) {
-            const item = tabs[index];
+    } else if (tabs?.length > 0) {
+        for (const item of [...tabs]) {
             if (item.headElement && !item.headElement.classList.contains("item--pin")) {
-                item.parent.removeTab(item.id);
+                closing.push(Promise.resolve(item.parent.removeTab(item.id)).then((): string[] => []));
             }
         }
     }
+    focusRemainingTab();
+    const rootIDs = (await Promise.all(closing)).flat();
     // 批量更新文档关闭时间
     if (rootIDs.length > 0) {
         fetchPost("/api/storage/batchUpdateRecentDocCloseTime", {rootIDs});
     }
-    if (tab.headElement?.parentElement && !tab.headElement.parentElement.querySelector(".item--focus")) {
-        tab.parent.switchTab(tab.headElement, true);
-    } else {
-        for (let index = tab.parent.children.length - 1; index >= 0; index--) {
-            const item = tab.parent.children[index];
-            if (item.headElement) {
-                tab.parent.switchTab(item.headElement, true);
-                break;
-            }
-        }
-    }
+    focusRemainingTab();
 };

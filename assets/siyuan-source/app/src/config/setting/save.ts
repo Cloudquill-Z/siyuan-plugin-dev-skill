@@ -1,4 +1,6 @@
 import {getSettingItem} from "./item";
+import {watchSettingTabInteractions} from "./mount";
+import {updateRangeValueLabel} from "./domIO";
 
 const settingSaveBoundWraps = new WeakSet<HTMLElement>();
 
@@ -7,6 +9,7 @@ export const bindSettingSaveDelegation = (tabWrap: HTMLElement) => {
         return;
     }
     settingSaveBoundWraps.add(tabWrap);
+    watchSettingTabInteractions();
     tabWrap.addEventListener("input", onSettingTabWrapInput);
     tabWrap.addEventListener("change", onSettingTabWrapChange);
 };
@@ -14,7 +17,7 @@ export const bindSettingSaveDelegation = (tabWrap: HTMLElement) => {
 const onSettingTabWrapInput = (event: Event) => {
     const el = event.target;
     if (el instanceof HTMLInputElement && el.matches(".b3-slider") && el.type === "range") {
-        el.parentElement.setAttribute("aria-label", el.value);
+        updateRangeValueLabel(el);
     }
 };
 

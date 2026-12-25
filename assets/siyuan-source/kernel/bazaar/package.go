@@ -1,27 +1,19 @@
-// SiYuan - From thought to insight, with agents
+// SiYuan - https://github.com/siyuan-note/siyuan
 // Copyright (c) 2020-present, b3log.org
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 package bazaar
 
 import (
 	"html"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/88250/gulu"
 	"github.com/siyuan-note/filelock"
@@ -33,10 +25,16 @@ import (
 type LocaleStrings map[string]string
 
 type Funding struct {
-	OpenCollective string   `json:"openCollective"`
-	Patreon        string   `json:"patreon"`
-	GitHub         string   `json:"github"`
-	Custom         []string `json:"custom"`
+	OpenCollective string        `json:"openCollective"`
+	Patreon        string        `json:"patreon"`
+	GitHub         string        `json:"github"`
+	Custom         []string      `json:"custom"`
+	Links          []FundingLink `json:"links,omitempty"`
+}
+
+type FundingLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
 }
 
 // PackageRating 描述集市包的公开评分汇总。
@@ -51,27 +49,36 @@ func clearBazaarPackageRating(pkg *Package) {
 	pkg.Rating = nil
 }
 
+// PackageChoice 描述弃用包的一个替代包及其类型，由在线集市索引生成，供客户端跨类型跳转。
+type PackageChoice struct {
+	PackageType string `json:"packageType"`
+	Name        string `json:"name"`
+}
+
 // Package 描述了集市包元数据和传递给前端的其他信息。
 //   - 集市包新增元数据字段需要同步修改 bazaar 的工作流，参考
 //     https://github.com/siyuan-note/bazaar/commit/aa36d0003139c52d8e767c6e18a635be006323e2
 type Package struct {
-	Author            string        `json:"author"`
-	URL               string        `json:"url"`
-	Version           string        `json:"version"`
-	MinAppVersion     string        `json:"minAppVersion"`
-	DisabledInPublish bool          `json:"disabledInPublish"`
-	Kernels           []string      `json:"kernels"`
-	Backends          []string      `json:"backends"`
-	Frontends         []string      `json:"frontends"`
-	BootAppearances   []string      `json:"bootAppearances,omitempty"`
-	DisplayName       LocaleStrings `json:"displayName"`
-	Description       LocaleStrings `json:"description"`
-	Readme            LocaleStrings `json:"readme"`
-	Funding           *Funding      `json:"funding"`
-	Keywords          []string      `json:"keywords"`
-	Deprecated        bool          `json:"deprecated,omitempty"`
-	DeprecatedReason  LocaleStrings `json:"deprecatedReason,omitempty"`
-	Alternatives      []string      `json:"alternatives,omitempty"`
+	Author            string          `json:"author"`
+	URL               string          `json:"url"`
+	Version           string          `json:"version"`
+	MinAppVersion     string          `json:"minAppVersion"`
+	DisabledInPublish bool            `json:"disabledInPublish"`
+	Kernels           []string        `json:"kernels"`
+	Backends          []string        `json:"backends"`
+	Frontends         []string        `json:"frontends"`
+	SettingsWindow    bool            `json:"settingsWindow,omitempty"` // 声明支持在独立设置窗口运行
+	BootAppearances   []string        `json:"bootAppearances,omitempty"`
+	DisplayName       LocaleStrings   `json:"displayName"`
+	Description       LocaleStrings   `json:"description"`
+	Readme            LocaleStrings   `json:"readme"`
+	Icon              *string         `json:"icon,omitempty"`
+	Preview           *string         `json:"preview,omitempty"`
+	Funding           *Funding        `json:"funding"`
+	Keywords          []string        `json:"keywords"`
+	Deprecated        bool            `json:"deprecated,omitempty"`
+	DeprecatedReason  LocaleStrings   `json:"deprecatedReason,omitempty"`
+	Choices           []PackageChoice `json:"choices,omitempty"` // 替代包及其类型，可跨类型
 
 	PreferredFunding          string `json:"preferredFunding"`
 	PreferredName             string `json:"preferredName"`
@@ -82,28 +89,32 @@ type Package struct {
 	Name       string `json:"name"`    // 包名，不一定是仓库名
 	RepoURL    string `json:"repoURL"` // 形式为 https://github.com/owner/repo
 	RepoHash   string `json:"repoHash"`
+	RepoRef    string `json:"repoRef,omitempty"`
 	PreviewURL string `json:"previewURL"`
 	IconURL    string `json:"iconURL"`
 
-	Installed               bool   `json:"installed"`
-	Outdated                bool   `json:"outdated"`
-	Current                 bool   `json:"current"`
-	Updated                 string `json:"updated"`
-	Stars                   int    `json:"stars"`
-	OpenIssues              int    `json:"openIssues"`
-	Size                    int64  `json:"size"`
-	HSize                   string `json:"hSize"`
-	InstallSize             int64  `json:"installSize"`
-	HInstallSize            string `json:"hInstallSize"`
-	InstallTime             int64  `json:"installTime"`
-	UpdateTime              int64  `json:"updateTime"`
-	HInstallDate            string `json:"hInstallDate"`
-	HUpdated                string `json:"hUpdated"`
-	Downloads               int    `json:"downloads"`
-	DisallowInstall         bool   `json:"disallowInstall"`
-	DisallowUpdate          bool   `json:"disallowUpdate"`
-	UpdateRequiredMinAppVer string `json:"updateRequiredMinAppVer,omitempty"` // 升级目标要求的最小应用版本
-	InvalidReason           string `json:"invalidReason,omitempty"`           // 本地安装包异常原因
+	Installed                bool   `json:"installed"`
+	HasStorageData           bool   `json:"hasStorageData,omitempty"`
+	Outdated                 bool   `json:"outdated"`
+	Current                  bool   `json:"current"`
+	Created                  string `json:"created,omitempty"` // 首次上架时间，来自在线集市索引；缺失时未知
+	Updated                  string `json:"updated"`
+	Stars                    int    `json:"stars"`
+	OpenIssues               int    `json:"openIssues"`
+	Size                     int64  `json:"size"`
+	HSize                    string `json:"hSize"`
+	InstallSize              int64  `json:"installSize"`
+	HInstallSize             string `json:"hInstallSize"`
+	InstallTime              int64  `json:"installTime"`
+	UpdateTime               int64  `json:"updateTime"`
+	HInstallDate             string `json:"hInstallDate"`
+	HUpdated                 string `json:"hUpdated"`
+	Downloads                int    `json:"downloads"`
+	DisallowInstall          bool   `json:"disallowInstall"`
+	DisallowUpdate           bool   `json:"disallowUpdate"`
+	BazaarVersionUnsupported bool   `json:"bazaarVersionUnsupported,omitempty"` // 在线版本要求的最低应用版本高于当前版本
+	UpdateRequiredMinAppVer  string `json:"updateRequiredMinAppVer,omitempty"`  // 升级目标要求的最小应用版本
+	InvalidReason            string `json:"invalidReason,omitempty"`            // 本地安装包异常原因
 
 	RatingAvailable bool           `json:"ratingAvailable"`  // 在线集市公开评分是否可用
 	Rating          *PackageRating `json:"rating,omitempty"` // 在线集市公开评分
@@ -114,6 +125,58 @@ type Package struct {
 	Enabled               *bool     `json:"enabled,omitempty"`               // Plugin：是否启用
 	UserDisabledInPublish *bool     `json:"userDisabledInPublish,omitempty"` // Plugin：是否由用户在发布服务中禁用
 	Modes                 *[]string `json:"modes,omitempty"`                 // Theme：支持的模式列表
+}
+
+// ClonePackage 复制集市包及其引用字段，用于把缓存中的原型交给调用方就地写入展示字段。
+// 调用方会覆盖 Preferred*、Installed、IconURL 等字段，因此 Package 新增切片、映射或指针字段时
+// 必须同步加入这里的克隆，否则缓存原型会被并发请求改写。
+func ClonePackage(pkg *Package) *Package {
+	if nil == pkg {
+		return nil
+	}
+	ret := *pkg
+	ret.DisplayName = maps.Clone(pkg.DisplayName)
+	ret.Description = maps.Clone(pkg.Description)
+	ret.Readme = maps.Clone(pkg.Readme)
+	ret.DeprecatedReason = maps.Clone(pkg.DeprecatedReason)
+	ret.Kernels = slices.Clone(pkg.Kernels)
+	ret.Backends = slices.Clone(pkg.Backends)
+	ret.Frontends = slices.Clone(pkg.Frontends)
+	ret.BootAppearances = slices.Clone(pkg.BootAppearances)
+	ret.Keywords = slices.Clone(pkg.Keywords)
+	ret.Choices = slices.Clone(pkg.Choices)
+	ret.Icon = clonePointer(pkg.Icon)
+	ret.Preview = clonePointer(pkg.Preview)
+	ret.Funding = cloneFunding(pkg.Funding)
+	ret.Rating = clonePointer(pkg.Rating)
+	ret.Modes = cloneSlicePointer(pkg.Modes)
+	return &ret
+}
+
+func clonePointer[T any](source *T) *T {
+	if nil == source {
+		return nil
+	}
+	value := *source
+	return &value
+}
+
+func cloneSlicePointer[T any](source *[]T) *[]T {
+	if nil == source {
+		return nil
+	}
+	cloned := slices.Clone(*source)
+	return &cloned
+}
+
+func cloneFunding(source *Funding) *Funding {
+	if nil == source {
+		return nil
+	}
+	ret := *source
+	ret.Custom = slices.Clone(source.Custom)
+	ret.Links = slices.Clone(source.Links)
+	return &ret
 }
 
 const (
@@ -132,12 +195,13 @@ var reservedPackageNames = map[string]bool{
 
 // IsValidPackageName 判断包名是否可以安全地用作跨平台目录名。
 func IsValidPackageName(packageName string) bool {
-	if len(packageName) < 1 || len(packageName) > 255 || packageName[0] == '.' || packageName[0] == ' ' ||
+	if !utf8.ValidString(packageName) || len(packageName) < 1 || len(packageName) > 255 || packageName[0] == '.' ||
+		packageName[0] == ' ' ||
 		packageName[len(packageName)-1] == '.' || packageName[len(packageName)-1] == ' ' || strings.Contains(packageName, "..") {
 		return false
 	}
-	for _, char := range []byte(packageName) {
-		if char < 0x20 || char > 0x7E || strings.ContainsRune(`<>&'":/\|?*`, rune(char)) {
+	for _, char := range packageName {
+		if !unicode.IsPrint(char) || strings.ContainsRune(`<>&'":/\|?*`, char) {
 			return false
 		}
 	}
@@ -151,6 +215,8 @@ func IsValidInstalledPackage(pkg *Package, dirName string) bool {
 
 type StageRepo struct {
 	URL         string `json:"url"` // owner/repo@hash 形式
+	RepoRef     string `json:"repoRef,omitempty"`
+	Created     string `json:"created,omitempty"`
 	Updated     string `json:"updated"`
 	Stars       int    `json:"stars"`
 	OpenIssues  int    `json:"openIssues"`
@@ -179,12 +245,20 @@ func ParsePackageJSON(filePath string) (ret *Package, err error) {
 		logging.LogErrorf("read [%s] failed: %s", filePath, err)
 		return
 	}
+	return parsePackageJSONData(filePath, data)
+}
+
+// parsePackageJSONData 解析清单内容，并清除只能由在线集市索引提供的字段。
+func parsePackageJSONData(filePath string, data []byte) (ret *Package, err error) {
 	if err = gulu.JSON.UnmarshalJSON(data, &ret); err != nil {
 		logging.LogErrorf("parse [%s] failed: %s", filePath, err)
 		return
 	}
 
 	ret.URL = strings.TrimSuffix(ret.URL, "/")
+	// 首次上架时间和在线版本兼容性只能由集市索引提供，不能由本地清单声明。
+	ret.Created = ""
+	ret.BazaarVersionUnsupported = false
 	clearPackageDeprecationMetadata(ret)
 	return
 }
@@ -196,7 +270,7 @@ func clearPackageDeprecationMetadata(pkg *Package) {
 	}
 	pkg.Deprecated = false
 	pkg.DeprecatedReason = nil
-	pkg.Alternatives = nil
+	pkg.Choices = nil
 	pkg.PreferredDeprecatedReason = ""
 }
 
@@ -224,6 +298,10 @@ func unescapePackageDisplayStrings(pkg *Package) {
 		for i, v := range pkg.Funding.Custom {
 			pkg.Funding.Custom[i] = html.UnescapeString(v)
 		}
+		for i, link := range pkg.Funding.Links {
+			pkg.Funding.Links[i].Label = html.UnescapeString(link.Label)
+			pkg.Funding.Links[i].URL = html.UnescapeString(link.URL)
+		}
 	}
 	for i, kw := range pkg.Keywords {
 		pkg.Keywords[i] = html.UnescapeString(kw)
@@ -237,20 +315,22 @@ func setPreferredPackageDeprecationMetadata(pkg *Package) {
 		return
 	}
 	pkg.PreferredDeprecatedReason = GetPreferredLocaleString(pkg.DeprecatedReason, "")
-	alternatives := make([]string, 0, len(pkg.Alternatives))
-	seen := make(map[string]struct{}, len(pkg.Alternatives))
-	for _, alternative := range pkg.Alternatives {
-		identity := strings.ToLower(alternative)
-		if !IsValidPackageName(alternative) || strings.EqualFold(alternative, pkg.Name) {
+
+	// 替代包可以跨类型，故按「包类型 + 包名」判重与校验
+	choices := make([]PackageChoice, 0, len(pkg.Choices))
+	seen := make(map[string]struct{}, len(pkg.Choices))
+	for _, choice := range pkg.Choices {
+		if !IsValidPackageType(choice.PackageType) || !IsValidPackageName(choice.Name) {
 			continue
 		}
+		identity := choice.PackageType + "/" + strings.ToLower(choice.Name)
 		if _, duplicate := seen[identity]; duplicate {
 			continue
 		}
 		seen[identity] = struct{}{}
-		alternatives = append(alternatives, alternative)
+		choices = append(choices, choice)
 	}
-	pkg.Alternatives = alternatives
+	pkg.Choices = choices
 }
 
 // GetPreferredLocaleString 从 LocaleStrings 中按当前语种取值，无则回退 default、en、en_US（历史命名兼容），再回退 fallback。
@@ -294,6 +374,11 @@ func getPreferredFunding(funding *Funding) string {
 	for _, v := range funding.Custom {
 		if !unsafeFundingURI(v) && "" != strings.TrimSpace(v) {
 			return v
+		}
+	}
+	for _, link := range funding.Links {
+		if !unsafeFundingURI(link.URL) && "" != strings.TrimSpace(link.URL) {
+			return link.URL
 		}
 	}
 	return ""

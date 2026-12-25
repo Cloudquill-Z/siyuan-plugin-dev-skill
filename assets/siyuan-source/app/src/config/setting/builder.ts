@@ -36,16 +36,20 @@ interface ItemsSettingTabOptions<TId extends string = string> extends SettingTab
     defaultSave?: (controlId: string, value: unknown) => void;
     /** 条目 mount 完成后的 SettingTab 级初始化（如记录根节点、拉取动态数据） */
     afterMount?: (root: HTMLElement, app?: App) => void | Promise<void>;
+    /** 每次进入标签页时调用，已有控件保留时也会执行 */
+    onShow?: (root: HTMLElement) => void;
 }
 
 interface PanelSettingTabOptions<TId extends string = string> extends SettingTabShell<TId> {
     searchStrings: () => string[];
-    mount: (root: HTMLElement, keywords?: string, app?: App) => void | Promise<void>;
+    mount: (root: HTMLElement, keywords?: string, app?: App, rebuild?: boolean) => void | Promise<void>;
 }
 
 type ControlSpecBase = {
     title: string;
     desc?: string;
+    /** 补充检索词，用于同时展示有依赖关系的设置项 */
+    keywords?: string[];
     save?: SaveFn;
     afterMount?: (root: HTMLElement) => void | Promise<void>;
     /** 搜索时动态判断条目是否可用 */
@@ -64,6 +68,7 @@ type RangeSpec = ControlSpecBase & {
     min: number;
     max: number;
     step: number;
+    includeZero?: boolean;
 };
 type SelectSpec = ControlSpecBase & {
     options: {
@@ -75,6 +80,7 @@ type SelectSpec = ControlSpecBase & {
 };
 type TextSpec = ControlSpecBase & {
     desc: string;
+    spellcheck?: boolean;
 };
 type TextBlockSpec = TextSpec & {
     mode: "input-text" | "input-password" | "textarea";
@@ -116,6 +122,7 @@ type StackButtonSpec = {
     id: string;
     label: string;
     icon: string;
+    hidden?: boolean | (() => boolean);
 };
 type StackSelectSpec = {
     desc: string;
@@ -131,9 +138,11 @@ type StackNumberSpec = {
 };
 type StackSwitchSpec = {
     desc: string;
+    save?: SaveFn;
 };
 type StackTextBlockSpec = {
     mode: "input-text" | "input-password" | "textarea";
+    spellcheck?: boolean;
 };
 type ButtonSpec = {
     id: string;
@@ -145,7 +154,7 @@ type ButtonSpec = {
     afterMount?: (root: HTMLElement) => void | Promise<void>;
 };
 
-const stackLinesToControls = (lines: StackLine[]): CompositeControlSpec[] => {
+const stackLinesToControls = (lines: StackLine[], saves: Map<string, SaveFn>): CompositeControlSpec[] => {
     const controls: CompositeControlSpec[] = [];
     for (const line of lines) {
         if (line.left.kind === "textBlock") {
@@ -155,7 +164,7 @@ const stackLinesToControls = (lines: StackLine[]): CompositeControlSpec[] => {
         if (!right || right.kind === "button") {
             continue;
         }
-        controls.push({control: right});
+        controls.push({control: right, save: saves.get(right.id)});
     }
     return controls;
 };
@@ -163,9 +172,14 @@ const stackLinesToControls = (lines: StackLine[]): CompositeControlSpec[] => {
 /** stack 组合行内逐行注册；由 `SettingGroupBuilder.stack` 回调使用 */
 class StackLineBuilder {
     private readonly lines: StackLine[] = [];
+    private readonly saves = new Map<string, SaveFn>();
 
     getLines(): StackLine[] {
         return this.lines;
+    }
+
+    getControls(): CompositeControlSpec[] {
+        return stackLinesToControls(this.lines, this.saves);
     }
 
     title(text: string) {
@@ -198,6 +212,7 @@ class StackLineBuilder {
 
     switch(id: string, spec: StackSwitchSpec) {
         const control = controlBoolean(id);
+        if (spec.save) this.saves.set(id, spec.save);
         this.lines.push({
             left: {kind: "desc", text: spec.desc},
             right: control,
@@ -215,7 +230,7 @@ class StackLineBuilder {
     }
 
     textBlock(id: string, spec: StackTextBlockSpec) {
-        const control = controlTextBlock(id, {mode: spec.mode});
+        const control = controlTextBlock(id, {mode: spec.mode, spellcheck: spec.spellcheck});
         this.lines.push({left: control});
         return this;
     }
@@ -253,6 +268,7 @@ class SettingGroupBuilder<TId extends string> {
             kind: "full",
             rowParts,
             searchTitle: spec.title,
+            searchTexts: spec.keywords ? () => spec.keywords : undefined,
             searchAvailability: spec.searchAvailability,
             readValue: (el) => control.readValue(el),
             save: spec.save ?? this.tab.defaultSave?.bind(null, id),
@@ -282,6 +298,7 @@ class SettingGroupBuilder<TId extends string> {
             min: spec.min,
             max: spec.max,
             step: spec.step,
+            includeZero: spec.includeZero,
             readConfig: spec.readConfig as (() => number) | undefined,
         }));
     }
@@ -295,12 +312,14 @@ class SettingGroupBuilder<TId extends string> {
 
     text(id: string, spec: TextSpec) {
         return this.registerFullItem(id, spec, controlString(id, {
+            spellcheck: spec.spellcheck,
             readConfig: spec.readConfig as (() => string) | undefined,
         }));
     }
 
     textBlock(id: string, spec: TextBlockSpec) {
         return this.registerFullItem(id, spec, controlTextBlock(id, {
+            spellcheck: spec.spellcheck,
             mode: spec.mode,
             readConfig: spec.readConfig as (() => string) | undefined,
         }));
@@ -330,7 +349,7 @@ class SettingGroupBuilder<TId extends string> {
             keywords: spec.keywords,
             html: () => genStackHtml(lines),
             afterMount: spec.afterMount,
-            controls: stackLinesToControls(lines),
+            controls: stack.getControls(),
         });
         return this;
     }
@@ -461,7 +480,7 @@ export class SettingBuilder {
         options: ItemsSettingTabOptions<TId>,
         register: (tab: SettingTabBuilder<TId>) => void,
     ): SettingTab {
-        const {afterMount, ...shell} = options;
+        const {afterMount, onShow, ...shell} = options;
         let registered = false;
         let tabSearchTitle: string | undefined;
         const ensureRegistered = () => {
@@ -489,6 +508,7 @@ export class SettingBuilder {
                 if (visibleItemIds && visibleGroupIds) {
                     applySettingTabSearchVisibility(root, visibleItemIds, visibleGroupIds, unavailableItems);
                 }
+                onShow?.(root);
             },
             scanSearch: (keywords) => {
                 ensureRegistered();
@@ -508,10 +528,9 @@ export class SettingBuilder {
         let tabSearchIndex: readonly string[] | undefined;
         return {
             ...shell,
-            // panel 型 Tab 不支持 rebuild（无注册项可清），忽略该参数以对齐 SettingTab.mount 签名
-            mount: async (root, {keywords} = {}, app, _rebuild) => {
-                void _rebuild;
-                await mount(root, keywords, app);
+            // 面板自行处理配置刷新，保留搜索、展开等交互状态。
+            mount: async (root, {keywords} = {}, app, rebuild) => {
+                await mount(root, keywords, app, rebuild);
             },
             scanSearch: (keywords) => {
                 if (tabSearchTitle === undefined) {

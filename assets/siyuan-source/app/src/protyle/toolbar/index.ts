@@ -1,76 +1,132 @@
+import {toggleMenu} from "../../menus/menuToggle";
 import {Divider} from "./Divider";
+import {BlockType, getBlockTypeSelection, isAVCellBlockTypeEditor, openBlockTypeMenu, updateBlockTypeButton} from "./BlockType";
+import {prepareInlineElementBoundaryMutation} from "../util/inlineElementBoundary";
+import {renderMultiSelectToolbar, updateMultiSelectToolbar} from "../../mobile/util/multiSelectToolbar";
+import {selectAllLoadedBlocks} from "../wysiwyg/blockSelection";
+import {showSelectAllIncompleteTip} from "../util/selectAllTip";
+import {ContractFormData} from "../../util/contractFormData";
 import {Font, hasSameTextStyle, setFontStyle} from "./Font";
+import {
+    FONT_FAMILY_EXCLUDED_BLOCK_TYPES,
+    hasInlineFontFamilyExcludedType,
+    INLINE_FONT_FAMILY_EXCLUDED_TYPES
+} from "./fontFamilyCore";
 import {ToolbarItem} from "./ToolbarItem";
 import {
     fixTableRange,
     focusBlock,
-    focusByRange,
     focusByOffset,
     focusByWbr,
     getBlockRanges,
     getEditorRange,
-    getSelectionOffset,
     getSelectionPosition,
     getUndoFocusContext,
     IBlockRange,
     selectAll
 } from "../util/selection";
-import {hasClosestBlock, hasClosestByAttribute, hasClosestByClassName, hasClosestByTag} from "../util/hasClosest";
+import {focusByRange, getSelectionOffset} from "../util/selectionOffsets";
+import {
+    hasClosestBlock,
+    hasClosestByAttribute,
+    hasClosestByClassName,
+    hasClosestByTag,
+    isInEmbedBlock
+} from "../util/hasClosest";
 import {Link} from "./Link";
 import {setPosition} from "../../util/setPosition";
+import {getTopBarHeight} from "../../layout/getTopBarHeight";
 import {transaction, updateBatchTransaction, updateTransaction} from "../wysiwyg/transaction";
 import {Constants} from "../../constants";
 import {
     copyPlainText,
     isNotCtrl,
-    readClipboard,
     saveExportFile,
-    setStorageVal
+    setStorageVal,
+    updateHotkeyTip
 } from "../util/compatibility";
 import {upDownHint} from "../../util/upDownHint";
-import {highlightRender} from "../render/highlightRender";
+import {highlightRender, lineNumberRender} from "../render/highlightRender";
 import {getContenteditableElement, hasNextSibling, hasPreviousSibling, isEndOfBlock} from "../wysiwyg/getBlock";
 import {processRender} from "../util/processCode";
 import {BlockRef} from "./BlockRef";
 import {hintRenderTemplate, hintRenderWidget} from "../hint/extend";
+import {takeTemplateHTTPConfirmation} from "../../template/httpConfirmHandoff";
 import {blockRender} from "../render/blockRender";
 /// #if !BROWSER
-import {openBy} from "../../editor/util";
 /// #endif
 import {fetchPost} from "../../util/fetch";
 import {isMobile} from "../../util/functions";
-import * as dayjs from "dayjs";
+import dayjs from "dayjs";
 import {insertEmptyBlock} from "../../block/util";
 import {matchHotKey} from "../util/hotKey";
-import {hideElements} from "../ui/hideElements";
+import {hideAllElements, hideElements} from "../ui/hideElements";
 import {electronUndo} from "../undo";
-import {mergeSameInlineElement, previewTemplate, toolbarKeyToMenu} from "./util";
-import {showMessage} from "../../dialog/message";
+import {clearTemplatePreview, mergeSameInlineElement, previewTemplate, toolbarKeyToMenu} from "./util";
+import {openTemplateManager} from "../../template/manager";
+import {hideMessage, showMessage} from "../../dialog/message";
+import {getPlantumlImageBlob} from "../render/plantumlImage";
 import {InlineMath} from "./InlineMath";
 import {InlineMemo} from "./InlineMemo";
+import {decodeInlineMemoContent, encodeInlineMemoContent} from "../util/inlineMemo";
 import {mathRender} from "../render/mathRender";
 import {linkMenu} from "../../menus/protyle";
 import {addScript} from "../util/addScript";
-import {confirmDialog} from "../../dialog/confirmDialog";
-import {paste, pasteAsPlainText, pasteEscaped} from "../util/paste";
-import {escapeAttr, escapeHtml} from "../../util/escape";
+import {pasteAsPlainText, pasteEscaped, pasteFromMenu} from "../util/paste";
+import {escapeAttr, escapeHtml, escapeHtmlTextAndAttr} from "../../util/escape";
 import {resizeSide} from "../../history/resizeSide";
 import {activeBlur, updateMobilePluginToolbar} from "../../mobile/util/keyboardToolbar";
 import {FormatPainter} from "./FormatPainter";
 import {IFormatPainterSnapshot} from "./formatPainterCore";
+import {getRangeInlineFormats, getRangesInlineFormats, INLINE_FORMAT_TYPES} from "./inlineFormat";
 import {clearDisallowedTextInputHotkey} from "../../util/hotKeyPolicy";
-import {closeSubElement} from "./subElementLifecycle";
+import {getKeymapBindings} from "../../util/keymapBindings";
+import {getHostCapabilities} from "../../util/hostCapabilities";
+import {closeSubElement, SELECTION_TOOLBAR_SUB_ELEMENT_SOURCE} from "./subElementLifecycle";
+import {mobileEditorSearchInput, mobileEditorSheetActions, openMobileEditorSheet} from "./mobileEditorSheet";
+import {createNewFileSelectionContext, isNewFileSelectionValid} from "../../util/newFileSelection";
 import {getDefaultToolbar, getToolbarEntryId, markPluginToolbarEntries} from "./defaults";
-import {applyToolbarEntryVisibility} from "../../config/entryVisibility/runtime";
+import {applyToolbarEntryVisibility, isEntryVisible} from "../../config/entryVisibility/runtime";
+import {getMobileToolbarContextPath} from "../../config/entryVisibility/mobileToolbarContext";
+import {getIconByType} from "../../editor/getIcon";
 import {refreshToolbarCatalog} from "../../config/entryVisibility/catalog";
 import {emitToPlugins, forEachPluginSubscriber, hasPluginSubscriber} from "../../plugin/EventBusCore";
+import {getSelectionElementAvailableHeight, getSelectionElementY} from "./selectionElementPosition";
+import {
+    getInlinePlaceholder,
+    getSemanticInlineFirstTextNode,
+    getSemanticInlineVisibleText,
+    getSemanticInternalMarkerPrefixLength,
+    getSemanticMarkerPrefixLengthForNode,
+    hasSemanticInlineType,
+    normalizeSemanticInlineElements,
+    normalizeSemanticInternalMarkerPrefix,
+    removeSemanticInlineExternalBoundaries,
+    setSemanticInlineElementMarker,
+    stripSemanticMarkersFromRangeText,
+    stripSemanticInternalMarkerPrefix
+} from "../util/inlineElementMarker";
+import {
+    canExpandInlineRangeToParent,
+    canRemoveEmptyInlineElement,
+    getInlineRangeElement,
+    normalizeCalloutTitleRange,
+    normalizeInlineMarkRange
+} from "./inlineRangeBoundary";
+import {resolvePluginToolbar} from "../../plugin/toolbarItem";
+import {isEncryptedBox} from "../../util/pathName";
+import {FontControl, updateFontControls} from "./fontControls";
+import {
+    areProtylePluginExtensionsEnabled,
+    getProtyleLockedToolbar,
+} from "../runtimeCapabilities";
 
 const filterPluginToolbar = (toolbar: Array<string | IMenuItem>, lite: boolean) => {
     if (!lite) {
         return toolbar;
     }
     const filtered = toolbar.filter(item => typeof item === "string" ||
-        Constants.INLINE_TYPE.concat("|").includes(item.name) || item.showInLite);
+        Constants.INLINE_TYPE.concat("|", "font-family", "font-size").includes(item.name) || item.showInLite);
     return filtered.filter((item, index) => {
         const name = typeof item === "string" ? item : item.name;
         if (name !== "|") {
@@ -83,17 +139,20 @@ const filterPluginToolbar = (toolbar: Array<string | IMenuItem>, lite: boolean) 
 };
 
 const applyPluginToolbar = (toolbar: Array<string | IMenuItem>, protyle: IProtyle) => {
+    if (!areProtylePluginExtensionsEnabled(protyle)) {
+        return toolbarKeyToMenu(toolbar) as IMenuItem[];
+    }
     let result = toolbar;
     protyle.app.plugins.forEach((plugin) => {
         const previous = [...result];
-        result = markPluginToolbarEntries(previous, plugin.updateProtyleToolbar(result), plugin.name, (item) => {
+        result = markPluginToolbarEntries(previous, resolvePluginToolbar(plugin, result), plugin.name, (item) => {
             const pluginName = plugin.displayName?.trim() || plugin.name;
             const label = item.tip || (item.lang ? window.siyuan.languages[item.lang] : "") || item.name;
             return `${pluginName} - ${label}`;
         });
         result = filterPluginToolbar(result, protyle.lite);
         result.forEach((toolbarItem) => {
-            if (typeof toolbarItem === "string" || Constants.INLINE_TYPE.concat("|").includes(toolbarItem.name)) {
+            if (typeof toolbarItem === "string" || Constants.INLINE_TYPE.concat("|", "font-family", "font-size", "block-type").includes(toolbarItem.name)) {
                 return;
             }
             if (typeof toolbarItem.hotkey !== "string") {
@@ -121,6 +180,7 @@ export class Toolbar {
     public subElement: HTMLElement;
     public subElementCloseCB: () => void;
     public subElementResizeCB: () => void;
+    private inlineRenderDraft?: string;
     public range: Range;
     public rangePosition?: IToolbarRangePosition;
     public toolbarHeight: number;
@@ -132,6 +192,21 @@ export class Toolbar {
         const element = document.createElement("div");
         element.className = "protyle-toolbar fn__none";
         this.element = element;
+        element.addEventListener("mousedown", event => {
+            const range = this.range;
+            if (!range || range.collapsed || !(event.target as Element).closest("button")) {
+                return;
+            }
+            const start = range.startContainer.nodeType === Node.ELEMENT_NODE ?
+                range.startContainer as Element : range.startContainer.parentElement;
+            const end = range.endContainer.nodeType === Node.ELEMENT_NODE ?
+                range.endContainer as Element : range.endContainer.parentElement;
+            const title = start?.closest(".tab-item-info");
+            // 点击格式按钮时保留页签标题焦点，避免选区在 click 前因失焦而消失。
+            if (title && title === end?.closest(".tab-item-info")) {
+                event.preventDefault();
+            }
+        });
         this.subElement = document.createElement("div");
         /// #if MOBILE
         this.subElement.className = "protyle-util fn__none protyle-util--mobile";
@@ -140,7 +215,7 @@ export class Toolbar {
         /// #endif
         this.toolbarHeight = 29;
         options.toolbar = applyPluginToolbar(options.toolbar, protyle);
-        if (!isMobile() && !protyle.lite) {
+        if (!protyle.lite) {
             refreshToolbarCatalog(options.toolbar);
         }
         options.toolbar.forEach((menuItem: IMenuItem) => {
@@ -149,15 +224,17 @@ export class Toolbar {
         });
         applyToolbarEntryVisibility(this.element);
         /// #if MOBILE
-        updateMobilePluginToolbar(protyle);
+        if (areProtylePluginExtensionsEnabled(protyle)) {
+            updateMobilePluginToolbar(protyle);
+        }
         /// #endif
     }
 
     public update(protyle: IProtyle) {
         this.element.innerHTML = "";
-        protyle.options.toolbar = toolbarKeyToMenu(getDefaultToolbar(isMobile()));
+        protyle.options.toolbar = toolbarKeyToMenu(getProtyleLockedToolbar(protyle) || getDefaultToolbar(isMobile()));
         protyle.options.toolbar = applyPluginToolbar(protyle.options.toolbar, protyle);
-        if (!isMobile() && !protyle.lite) {
+        if (!protyle.lite) {
             refreshToolbarCatalog(protyle.options.toolbar);
         }
         protyle.options.toolbar.forEach((menuItem: IMenuItem) => {
@@ -166,7 +243,9 @@ export class Toolbar {
         });
         applyToolbarEntryVisibility(this.element);
         /// #if MOBILE
-        updateMobilePluginToolbar(protyle);
+        if (areProtylePluginExtensionsEnabled(protyle)) {
+            updateMobilePluginToolbar(protyle);
+        }
         /// #endif
     }
 
@@ -175,46 +254,72 @@ export class Toolbar {
         if (!this.rangePosition || !this.range) {
             return;
         }
-        const protyleRect = protyle.element.getBoundingClientRect();
-        const viewportBoundary = element.dataset.positionBoundary === "viewport";
-        const topBoundary = viewportBoundary ? 8 : protyleRect.top + 30;
+        // 内嵌编辑器的浮动工具栏使用外层容器边界，避免被短单元格或脑图节点挤到选区上。
+        const cellEditor = protyle.element.closest(".table__cell-editor");
+        const mindmap = protyle.element.closest(".mindmap-view");
+        const protyleRect = (mindmap || cellEditor?.parentElement.closest(".protyle") ||
+            protyle.element).getBoundingClientRect();
+        // 标题和数据库单元格片段可能只有一行，浮层使用窗口空间避让选区。
+        const viewportBoundary = element.dataset.positionBoundary === "viewport" ||
+            !!protyle.element.closest(".protyle-title__rich, .av__richtext-host");
+        const topBoundary = Math.max(getTopBarHeight(), viewportBoundary ? 8 : protyleRect.top + 30);
         const bottomBoundary = viewportBoundary ? window.innerHeight - 8 :
             Math.min(protyleRect.bottom, window.innerHeight);
-        const rangeRects = this.range.getClientRects();
-        const rangeRect = (typeof this.rangePosition.rectIndex === "number" ?
-            rangeRects[this.rangePosition.rectIndex] : undefined) ||
-            (this.rangePosition.isBottom ? rangeRects[rangeRects.length - 1] : rangeRects[0]) ||
-            this.range.getBoundingClientRect();
-        const gap = this.isMultipleClick ? 2 : 4;
+        // 不同字号和换行会产生多个矩形，浮层需要避让完整选区。
+        const rangeRect = this.range.getBoundingClientRect();
+        const gap = element === this.element ? 8 : this.isMultipleClick ? 2 : 4;
+        const toolbarRect = element.dataset.subElementSource === SELECTION_TOOLBAR_SUB_ELEMENT_SOURCE &&
+        !this.element.classList.contains("fn__none") ? this.element.getBoundingClientRect() : undefined;
+        const positionOptions = {
+            elementHeight: element.offsetHeight,
+            rangeTop: rangeRect.top,
+            rangeBottom: rangeRect.bottom,
+            topBoundary,
+            bottomBoundary,
+            gap,
+            isBottom: this.rangePosition.isBottom,
+            toolbarTop: toolbarRect?.top,
+            toolbarBottom: toolbarRect?.bottom,
+        };
         if (scrollElement) {
-            const availableHeight = Math.max(
-                rangeRect.top - topBoundary - gap,
-                bottomBoundary - rangeRect.bottom - gap,
-                0
-            );
+            const availableHeight = getSelectionElementAvailableHeight(positionOptions);
             if (element.offsetHeight > availableHeight) {
                 const outerHeight = element.offsetHeight - scrollElement.offsetHeight;
                 scrollElement.style.maxHeight = `${Math.max(0, availableHeight - outerHeight)}px`;
+                positionOptions.elementHeight = element.offsetHeight;
             }
         }
-        const above = rangeRect.top - element.offsetHeight - gap;
-        const below = rangeRect.bottom + gap;
-        const y = this.rangePosition.isBottom ?
-            (below + element.offsetHeight <= bottomBoundary ?
-                below : Math.max(above, topBoundary)) :
-            (above >= topBoundary ?
-                above : Math.min(below, bottomBoundary - element.offsetHeight));
+        const y = getSelectionElementY(positionOptions);
         const horizontalDivisor = this.isMultipleClick ? 3 : 4;
         // 子面板与触发按钮水平居中，垂直方向继续避让选区
         const left = triggerRect ?
             triggerRect.left + (triggerRect.width - element.clientWidth) / 2 :
             this.rangePosition.left - element.clientWidth / horizontalDivisor;
-        setPosition(element, left, y);
+        const x = element === this.element ? Math.max(8, Math.min(left, window.innerWidth - element.offsetWidth - 8)) : left;
+        setPosition(element, x, y);
         return y;
     }
 
     public render(protyle: IProtyle, range: Range, position?: IPosition & {detail?: number}) {
+        const belongsToEditor = (node: Node) => node.isConnected &&
+            (node instanceof Element ? node : node.parentElement)?.closest(".protyle-wysiwyg") === protyle.wysiwyg.element;
+        if (!belongsToEditor(range.startContainer) || !belongsToEditor(range.endContainer)) {
+            this.element.classList.add("fn__none");
+            return;
+        }
         this.range = range;
+        const quote = this.element.querySelector<HTMLElement>('[data-type="agentQuote"]');
+        if (quote) quote.dataset.entryUnavailable = String(!protyle.block.rootID || isEncryptedBox(protyle.notebookId) ||
+            window.siyuan.config.readonly || window.siyuan.isPublish);
+        const cloze = this.element.querySelector<HTMLElement>('[data-type="flashcardCloze"]');
+        if (cloze) {
+            cloze.dataset.entryUnavailable = String(!this.getFlashcardClozeBlock(protyle, range));
+            const shortcuts = getKeymapBindings(window.siyuan.config.keymap.editor.insert.flashcardClozeCards);
+            cloze.setAttribute("aria-label", [window.siyuan.languages.flashcardClozeCards,
+                ...shortcuts.map(shortcut => updateHotkeyTip(shortcut))].join(" "));
+        }
+        updateBlockTypeButton(protyle, this.element.querySelector('[data-type="block-type"]'), range);
+        applyToolbarEntryVisibility(this.element);
         this.rangePosition = undefined;
         this.isMultipleClick = (position?.detail || 0) > 1;
         const nodeElement = hasClosestBlock(range.startContainer);
@@ -247,12 +352,15 @@ export class Toolbar {
             }
         });
         if (!hasText ||
+            !Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0) ||
             // 拖拽图片到最右侧
             (range.commonAncestorContainer.nodeType !== 3 && (range.commonAncestorContainer as HTMLElement).classList.contains("img"))) {
             this.element.classList.add("fn__none");
             return;
         }
         this.rangePosition = getSelectionPosition(nodeElement, range, true, position);
+        updateFontControls(protyle);
+        hideAllElements(["toolbar"]);
         this.element.classList.remove("fn__none");
         this.toolbarHeight = this.element.clientHeight;
         const y = this.setSelectionElementPosition(protyle, this.element);
@@ -267,7 +375,7 @@ export class Toolbar {
         });
         this.element.querySelector('[data-type="a"]')?.toggleAttribute("disabled", isCrossBlock || isCrossCell);
         this.element.querySelector('[data-type="block-ref"]')?.toggleAttribute("disabled", isCrossBlock || isCrossCell);
-        const types = this.getCurrentType();
+        const types = this.getCurrentToolbarType(protyle);
         types.forEach(item => {
             if (["search-mark", "a", "block-ref", "virtual-block-ref", "text", "file-annotation-ref", "inline-math",
                 "inline-memo", "", "backslash"].includes(item)) {
@@ -324,6 +432,26 @@ export class Toolbar {
         return types;
     }
 
+    public getCurrentToolbarType(protyle: IProtyle, range = this.range) {
+        const types = this.getCurrentType(range);
+        if (range.collapsed) {
+            return types;
+        }
+        const nodeElement = hasClosestBlock(range.startContainer);
+        if (!nodeElement) {
+            return types;
+        }
+        const selectedRange = range.cloneRange();
+        const editableElement = normalizeCalloutTitleRange(selectedRange, nodeElement,
+            getContenteditableElement(nodeElement, selectedRange.startContainer));
+        const formats = editableElement?.contains(selectedRange.endContainer) &&
+            nodeElement.getAttribute("data-type") !== "NodeTable" ?
+            getRangeInlineFormats(editableElement, selectedRange) || [] :
+            getRangesInlineFormats(getBlockRanges(protyle.wysiwyg.element, selectedRange,
+                ["NodeCodeBlock", "NodeAttributeView"]));
+        return types.filter(type => !INLINE_FORMAT_TYPES.includes(type)).concat(formats);
+    }
+
     private hasInlineMark(editableElement: Element, range: Range, type: string) {
         const walker = document.createTreeWalker(editableElement, NodeFilter.SHOW_TEXT);
         let textNode = walker.nextNode() as Text;
@@ -331,7 +459,8 @@ export class Toolbar {
             if (range.intersectsNode(textNode)) {
                 const start = range.startContainer === textNode ? range.startOffset : 0;
                 const end = range.endContainer === textNode ? range.endOffset : textNode.data.length;
-                if (start < end && textNode.data.substring(start, end).split(Constants.ZWSP).join("") &&
+                const visibleStart = Math.max(start, getSemanticMarkerPrefixLengthForNode(textNode));
+                if (visibleStart < end && textNode.data.substring(visibleStart, end).split(Constants.ZWSP).join("") &&
                     !hasClosestByAttribute(textNode, "data-type", type)) {
                     return false;
                 }
@@ -339,6 +468,107 @@ export class Toolbar {
             textNode = walker.nextNode() as Text;
         }
         return true;
+    }
+
+    public getFlashcardClozeBlock(protyle: IProtyle, range?: Range) {
+        if (!range || range.collapsed || !protyle.block.rootID || protyle.lite || protyle.disabled ||
+            window.siyuan.config.readonly || window.siyuan.isPublish || isEncryptedBox(protyle.notebookId) ||
+            !range.startContainer.isConnected ||
+            !stripSemanticMarkersFromRangeText(range).trim()) {
+            return;
+        }
+        const block = hasClosestBlock(range.startContainer);
+        if (!block || block !== hasClosestBlock(range.endContainer) || block.getAttribute("data-type") !== "NodeParagraph" ||
+            block.closest('[data-type="NodeBlockQueryEmbed"]') ||
+            block.closest(".protyle-wysiwyg") !== protyle.wysiwyg.element) {
+            return;
+        }
+        if (![...block.querySelectorAll('[data-occlusion-id], [contenteditable="false"]:not(.protyle-attr)')]
+            .some(element => range.intersectsNode(element))) {
+            return block;
+        }
+    }
+
+    public createFlashcardCloze(protyle: IProtyle, range = this.range) {
+        const block = this.getFlashcardClozeBlock(protyle, range);
+        if (!block) { return; }
+        const blockID = block.getAttribute("data-node-id");
+        const editable = getContenteditableElement(block);
+        const previousContent = editable.innerHTML;
+        const rootID = protyle.block.rootID;
+        const draftBlock = block.cloneNode(true) as HTMLElement;
+        const findDraftNode = (node: Node): Node => {
+            if (node === block) { return draftBlock; }
+            const parent = node.parentNode;
+            return findDraftNode(parent).childNodes[Array.from(parent.childNodes).indexOf(node as ChildNode)];
+        };
+        const originalRange = this.range;
+        const draftRange = document.createRange();
+        draftRange.setStart(findDraftNode(range.startContainer), range.startOffset);
+        draftRange.setEnd(findDraftNode(range.endContainer), range.endOffset);
+        const occlusionID = Lute.NewNodeID();
+        this.range = draftRange;
+        try {
+            this.setInlineMarkInBlock(protyle, "mark", "range", undefined, false, false, undefined, occlusionID);
+        } finally {
+            this.range = originalRange;
+        }
+        if (!draftBlock.querySelector(`[data-occlusion-id="${occlusionID}"]`)) { return; }
+
+        const isCurrent = () => protyle.block.rootID === rootID && this.getFlashcardClozeBlock(protyle, range) === block &&
+            editable.isConnected && editable.innerHTML === previousContent;
+        let savedContent: string;
+        const canRestore = () => savedContent !== undefined && editable.isConnected && editable.innerHTML === savedContent &&
+            protyle.block.rootID === rootID && !protyle.disabled && !window.siyuan.config.readonly && !window.siyuan.isPublish;
+        const write = async (content: string, current: () => boolean, allowUndo: boolean) => {
+            if (!current()) { return false; }
+            const update = block.cloneNode(true) as HTMLElement;
+            getContenteditableElement(update).innerHTML = content;
+            update.setAttribute("updated", dayjs().format("YYYYMMDDHHmmss"));
+            const before = block.outerHTML;
+            block.setAttribute(Constants.ATTRIBUTE_EDITING, "true");
+            let saved = false;
+            try {
+                await transaction(protyle, [{action: "update", id: blockID, data: update.outerHTML}],
+                    allowUndo ? [{action: "update", id: blockID, data: before}] : undefined, {
+                        awaitResponse: true,
+                        callback: () => { saved = true; },
+                    });
+            } finally {
+                block.removeAttribute(Constants.ATTRIBUTE_EDITING);
+            }
+            if (saved && current()) {
+                const selection = window.getSelection();
+                const position = editable.contains(selection?.anchorNode) && editable.contains(selection?.focusNode) &&
+                    getSelectionOffset(editable, undefined, selection.getRangeAt(0), true);
+                editable.innerHTML = content;
+                block.setAttribute("updated", update.getAttribute("updated"));
+                if (position) {
+                    this.range = focusByOffset(editable, position.end, position.end, true, true) as Range;
+                }
+            }
+            return saved;
+        };
+        const save = async (dom: string) => {
+            const template = document.createElement("template");
+            template.innerHTML = dom;
+            const content = getContenteditableElement(template.content.firstElementChild).innerHTML;
+            if (!await write(content, isCurrent, true)) { return false; }
+            savedContent = content;
+            return true;
+        };
+        const restore = async () => {
+            if (!await write(previousContent, canRestore, false)) { return false; }
+            savedContent = undefined;
+            return true;
+        };
+        void import("../../card/flashcardV2").then(({openFlashcardV2SourceMode}) => {
+            if (isCurrent()) {
+                openFlashcardV2SourceMode([blockID], "cloze", {
+                    blockID, occlusionID, dom: draftBlock.outerHTML, isCurrent, save, canRestore, restore,
+                });
+            }
+        }).catch(error => console.error("Flashcard selection failed", error));
     }
 
     public setInlineMark(protyle: IProtyle, type: string, action: "range" | "toolbar",
@@ -375,7 +605,7 @@ export class Toolbar {
         const ranges = getBlockRanges(protyle.wysiwyg.element, selectedRange,
             ["NodeCodeBlock", "NodeAttributeView"]).filter(item =>
             !(startsAtBlockEnd && item.editableElement.contains(selectedRange.startContainer)) &&
-            item.range.toString().split(Constants.ZWSP).join(""));
+            stripSemanticMarkersFromRangeText(item.range).split(Constants.ZWSP).join(""));
         if (ranges.length === 0) {
             return false;
         }
@@ -416,6 +646,12 @@ export class Toolbar {
                 if (snapshot.styles.fontSize) {
                     applyMark("text", {type: "fontSize", color: snapshot.styles.fontSize});
                 }
+                if (snapshot.styles.fontFamily) {
+                    applyMark("text", {type: "fontFamily", color: snapshot.styles.fontFamily});
+                }
+                if (snapshot.styles.direction) {
+                    applyMark("text", {type: "direction", color: snapshot.styles.direction});
+                }
                 if (snapshot.styles.shadow) {
                     applyMark("text", {type: "style4"});
                 }
@@ -452,7 +688,7 @@ export class Toolbar {
         const ranges = getBlockRanges(protyle.wysiwyg.element, selectedRange,
             ["NodeCodeBlock", "NodeAttributeView"]).filter(item =>
             !(startsAtBlockEnd && item.editableElement.contains(selectedRange.startContainer)) &&
-            item.range.toString().split(Constants.ZWSP).join(""));
+            stripSemanticMarkersFromRangeText(item.range).split(Constants.ZWSP).join(""));
         const preserveStart = !ranges.some(item => item.editableElement.contains(selectedRange.startContainer));
         const preserveEnd = !ranges.some(item => item.editableElement.contains(selectedRange.endContainer));
 
@@ -476,7 +712,7 @@ export class Toolbar {
             }
             const range = document.createRange();
             range.selectNodeContents(cellElement);
-            if (!range.toString().split(Constants.ZWSP).join("")) {
+            if (!stripSemanticMarkersFromRangeText(range).split(Constants.ZWSP).join("")) {
                 return;
             }
             const position = getSelectionOffset(cellElement, undefined, range);
@@ -493,35 +729,163 @@ export class Toolbar {
 
     public hasTableCellsInlineMark(cellElements: HTMLTableCellElement[], type: string) {
         const ranges = this.getTableCellRanges(cellElements);
+        if (INLINE_FORMAT_TYPES.includes(type)) {
+            return getRangesInlineFormats(ranges).includes(type);
+        }
         return ranges.length > 0 && ranges.every(item => this.hasInlineMark(item.editableElement, item.range, type));
     }
 
     public setTableCellsInlineMark(protyle: IProtyle, cellElements: HTMLTableCellElement[], type: string,
                                    textObj?: ITextOption) {
+        const richCells = cellElements.filter(cell => cell.hasAttribute("data-sy-table-cell-rich"));
+        if (richCells.length > 0) {
+            void import("../render/tableCellRichEditor").then(module => {
+                module.applyTableCellRichInlineMark(protyle, richCells, type, textObj);
+            });
+            cellElements = cellElements.filter(cell => !cell.hasAttribute("data-sy-table-cell-rich"));
+        }
         return this.setRangesInlineMark(protyle, this.getTableCellRanges(cellElements), type, "range", textObj);
     }
 
+    public setBlockElementsInlineMark(protyle: IProtyle, blockElements: Element[], type: string,
+                                      textObj?: ITextOption, clearBlockStyle = false) {
+        const ranges: IBlockRange[] = [];
+        const editableElements = new Set<Element>();
+        const includeEmpty = type === "text" && textObj?.type === "fontFamily";
+        const allowEmptyRanges = includeEmpty || type === "clear";
+        const addRange = (blockElement: HTMLElement, editableElement: Element, range: Range) => {
+            if (editableElements.has(editableElement) ||
+                (!allowEmptyRanges && !stripSemanticMarkersFromRangeText(range).split(Constants.ZWSP).join(""))) {
+                return;
+            }
+            const position = getSelectionOffset(editableElement, undefined, range);
+            editableElements.add(editableElement);
+            ranges.push({
+                blockElement,
+                editableElement,
+                range,
+                start: position.start,
+                end: position.end,
+            });
+        };
+        new Set(blockElements).forEach(blockElement => {
+            if (!blockElement.isConnected || !protyle.wysiwyg.element.contains(blockElement)) {
+                return;
+            }
+            const blockRange = document.createRange();
+            blockRange.selectNodeContents(blockElement);
+            getBlockRanges(protyle.wysiwyg.element, blockRange,
+                ["NodeCodeBlock", "NodeMathBlock", "NodeAttributeView"]).forEach(item => {
+                addRange(item.blockElement, item.editableElement, item.range);
+            });
+            const candidateBlocks = [blockElement, ...Array.from(blockElement.querySelectorAll("[data-node-id]"))];
+            candidateBlocks.forEach((candidate: HTMLElement) => {
+                if (FONT_FAMILY_EXCLUDED_BLOCK_TYPES.includes(candidate.getAttribute("data-type")) ||
+                    isInEmbedBlock(candidate)) {
+                    return;
+                }
+                if (["NodeCallout", "NodeTabItem"].includes(candidate.getAttribute("data-type"))) {
+                    const titleElement = candidate.querySelector<HTMLElement>(
+                        ":scope > .callout-info > .callout-title");
+                    if (titleElement && !editableElements.has(titleElement)) {
+                        const range = document.createRange();
+                        range.selectNodeContents(titleElement);
+                        addRange(candidate, titleElement, range);
+                    }
+                }
+                if (!includeEmpty) {
+                    return;
+                }
+                if (candidate.getAttribute("data-type") === "NodeTable") {
+                    candidate.querySelectorAll("th, td").forEach(editableElement => {
+                        if (editableElements.has(editableElement)) {
+                            return;
+                        }
+                        const range = document.createRange();
+                        range.selectNodeContents(editableElement);
+                        addRange(candidate, editableElement, range);
+                    });
+                    return;
+                }
+                const editableElement = getContenteditableElement(candidate);
+                if (!editableElement || hasClosestBlock(editableElement) !== candidate ||
+                    editableElements.has(editableElement)) {
+                    return;
+                }
+                const range = document.createRange();
+                range.selectNodeContents(editableElement);
+                addRange(candidate, editableElement, range);
+            });
+        });
+        if (ranges.length === 0 && !clearBlockStyle) {
+            return includeEmpty ? [] : undefined;
+        }
+
+        // 临时片段编辑器可在没有光标选区时批量设置样式，仅在存在选区时恢复位置。
+        const currentRange = this.range?.cloneRange();
+        const currentItem = currentRange && ranges.find(item => item.editableElement.contains(currentRange.startContainer) &&
+            item.editableElement.contains(currentRange.endContainer));
+        const currentPosition = currentItem ?
+            getSelectionOffset(currentItem.editableElement, undefined, currentRange, true) : undefined;
+        const nodes = this.setRangesInlineMark(protyle, ranges, type, "range", textObj, {
+            allowCollapsed: includeEmpty,
+            clearBlockElements: clearBlockStyle ? blockElements as HTMLElement[] : undefined,
+            transactionBlockElements: blockElements as HTMLElement[],
+        });
+        if (currentItem?.editableElement.isConnected && currentPosition) {
+            const restoredRange = focusByOffset(currentItem.editableElement, currentPosition.start,
+                currentPosition.end, false, true) as Range;
+            if (restoredRange) {
+                this.range = restoredRange;
+            }
+        } else if (currentRange?.startContainer.isConnected && currentRange.endContainer.isConnected) {
+            this.range = currentRange;
+        }
+        return nodes;
+    }
+
     private setRangesInlineMark(protyle: IProtyle, ranges: IBlockRange[], type: string, action: "range" | "toolbar",
-                                textObj?: ITextOption, options?: {
+        textObj?: ITextOption, options?: {
+            allowCollapsed?: boolean,
+            clearBlockElements?: HTMLElement[],
             focusRange?: boolean,
             preserveEnd?: boolean,
             preserveStart?: boolean,
             selectedRange?: Range,
+            transactionBlockElements?: HTMLElement[],
         }) {
-        if (ranges.length === 0) {
+        const requestedTransactionBlockElements = [...new Set(options?.transactionBlockElements || [])].filter(item =>
+            item.isConnected && protyle.wysiwyg.element.contains(item));
+        const transactionBlockElements = requestedTransactionBlockElements.filter(item =>
+            !requestedTransactionBlockElements.some(parent => parent !== item && parent.contains(item)));
+        const requestedClearBlockElements = [...new Set(options?.clearBlockElements || [])].filter(item =>
+            item.isConnected && protyle.wysiwyg.element.contains(item));
+        const clearBlockElements = requestedClearBlockElements.filter(item =>
+            !requestedClearBlockElements.some(parent => parent !== item && parent.contains(item)));
+        if (ranges.length === 0 && clearBlockElements.length === 0) {
             return;
         }
 
-        const actionBtn = action === "toolbar" ? this.element.querySelector(`[data-type="${type}"]`) : undefined;
-        const remove = type === "clear" || actionBtn?.classList.contains("protyle-toolbar__item--current") ||
+        const toolbarElement = isMobile() ? document.querySelector("#keyboardToolbar .keyboard__dynamic") : this.element;
+        const actionBtn = action === "toolbar" ? toolbarElement.querySelector(`[data-type="${type}"]`) : undefined;
+        const remove = INLINE_FORMAT_TYPES.includes(type) && !textObj ?
+            getRangesInlineFormats(ranges).includes(type) :
+            type === "clear" || actionBtn?.classList.contains("protyle-toolbar__item--current") ||
             (!textObj && ranges.every(item => this.hasInlineMark(item.editableElement, item.range, type)));
-        const rangesByBlock = new Map<HTMLElement, typeof ranges>();
         const visibleOffsets = new Map(ranges.map(item =>
             [item, getSelectionOffset(item.editableElement, undefined, item.range, true)]));
+        const rangesByBlock = new Map<HTMLElement, typeof ranges>();
         ranges.forEach(item => {
-            const blockRanges = rangesByBlock.get(item.blockElement) || [];
+            const transactionElement = transactionBlockElements.find(element =>
+                element === item.blockElement || element.contains(item.blockElement)) || item.blockElement;
+            const blockRanges = rangesByBlock.get(transactionElement) || [];
             blockRanges.push(item);
-            rangesByBlock.set(item.blockElement, blockRanges);
+            rangesByBlock.set(transactionElement, blockRanges);
+        });
+        clearBlockElements.forEach(item => {
+            if (!rangesByBlock.has(item)) {
+                rangesByBlock.set(item, []);
+            }
         });
         const blockElements = Array.from(rangesByBlock.keys());
         const memoOldHTMLs = type === "inline-memo" ?
@@ -529,10 +893,26 @@ export class Toolbar {
         const newNodes: Node[] = [];
         let selectionRange: Range;
         updateBatchTransaction(blockElements, protyle, blockElement => {
-            rangesByBlock.get(blockElement).forEach(item => {
-                const range = blockElement.getAttribute("data-type") === "NodeTable" ?
+            requestedClearBlockElements.forEach(clearElement => {
+                if (clearElement !== blockElement && !blockElement.contains(clearElement)) {
+                    return;
+                }
+                clearElement.style.color = "";
+                clearElement.style.webkitTextFillColor = "";
+                clearElement.style.webkitTextStroke = "";
+                clearElement.style.textShadow = "";
+                clearElement.style.backgroundColor = "";
+                clearElement.style.fontSize = "";
+                clearElement.style.fontFamily = "";
+                clearElement.style.removeProperty("--b3-parent-background");
+                if (clearElement.getAttribute("data-type") === "NodeCodeBlock") {
+                    lineNumberRender(clearElement.querySelector(".hljs"));
+                }
+            });
+            rangesByBlock.get(blockElement)?.forEach(item => {
+                const range = item.blockElement.getAttribute("data-type") === "NodeTable" ?
                     focusByOffset(item.editableElement, item.start, item.end, false) : item.range;
-                if (!range || range.collapsed) {
+                if (!range || (range.collapsed && !options?.allowCollapsed)) {
                     return;
                 }
                 this.range = range;
@@ -569,11 +949,11 @@ export class Toolbar {
                 focusByRange(this.range);
             }
         }
-        if (memoOldHTMLs) {
+        if (memoOldHTMLs && this.inlineRenderDraft === undefined) {
             const memoElements = newNodes.filter(item => item.nodeType !== 3 &&
                 ((item as HTMLElement).getAttribute("data-type") || "").split(" ").includes("inline-memo")) as HTMLElement[];
             const memoElement = memoElements[0];
-            if (memoElement && !memoElement.getAttribute("data-inline-memo-content")) {
+            if (memoElement) {
                 this.showRender(protyle, memoElement, memoElements, memoOldHTMLs);
             }
         }
@@ -582,12 +962,18 @@ export class Toolbar {
 
     private setInlineMarkInBlock(protyle: IProtyle, type: string, action: "range" | "toolbar",
                                  textObj?: ITextOption, remove?: boolean, focusRange = true,
-                                 undoContext?: Record<string, string>) {
+                                 undoContext?: Record<string, string>, occlusionID?: string) {
         const nodeElement = hasClosestBlock(this.range.startContainer);
         if (!nodeElement || nodeElement.getAttribute("data-type") === "NodeCodeBlock") {
             return;
         }
+        const editableElement = normalizeCalloutTitleRange(this.range, nodeElement,
+            getContenteditableElement(nodeElement, this.range.startContainer));
+        normalizeInlineMarkRange(this.range, editableElement);
         const isBatch = remove !== undefined;
+        // 在提取选区内容之前确定格式操作，空选区继续使用光标处的输入格式。
+        const removeFormat = !isBatch && !this.range.collapsed && INLINE_FORMAT_TYPES.includes(type) && !textObj ?
+            getRangeInlineFormats(editableElement, this.range)?.includes(type) : undefined;
         let rangeTypes: string[] = [];
         this.range.cloneContents().childNodes.forEach((item: HTMLElement) => {
             if (item.nodeType !== 3) {
@@ -601,22 +987,32 @@ export class Toolbar {
         const isSameNode = this.range.startContainer === this.range.endContainer ||
             (rangeStartNextSibling && rangeStartNextSibling === this.range.endContainer &&
                 this.range.startContainer.parentElement === this.range.endContainer.parentElement);
-        if (this.range.startContainer.nodeType === 3 && this.range.startContainer.parentElement.tagName === "SPAN" &&
-            isSameNode &&
+        const rangeStartInlineElement = getInlineRangeElement(this.range.startContainer, editableElement);
+        if (rangeStartInlineElement && isSameNode &&
             this.range.startOffset > -1 && this.range.endOffset <= this.range.endContainer.textContent.length) {
-            rangeTypes = rangeTypes.concat((this.range.startContainer.parentElement.getAttribute("data-type") || "").split(" "));
+            rangeTypes = rangeTypes.concat((rangeStartInlineElement.getAttribute("data-type") || "").split(" "));
         }
-        const selectText = this.range.toString();
+        const selectText = stripSemanticMarkersFromRangeText(this.range);
+        const isInSameExcludedFontFamilyElement = INLINE_FONT_FAMILY_EXCLUDED_TYPES.some(inlineType => {
+            const startElement = hasClosestByAttribute(this.range.startContainer, "data-type", inlineType);
+            return startElement && startElement ===
+                hasClosestByAttribute(this.range.endContainer, "data-type", inlineType);
+        });
+        if (type === "text" && textObj?.type === "fontFamily" && isInSameExcludedFontFamilyElement) {
+            return;
+        }
         let keepZWPS = false;
         // ctrl+b/u/i  https://github.com/siyuan-note/siyuan/issues/14820
-        if (!selectText && this.range.startOffset === 1 && this.range.startContainer.textContent === Constants.ZWSP) {
+        const rangeStartMarkerLength = getSemanticMarkerPrefixLengthForNode(this.range.startContainer);
+        if (!selectText && ((rangeStartMarkerLength > 0 && this.range.startOffset === rangeStartMarkerLength) ||
+            (this.range.startOffset === 1 && this.range.startContainer.textContent === Constants.ZWSP))) {
             let newElement;
             if (this.range.startContainer.nodeType === 1) {
                 newElement = this.range.startContainer as HTMLElement;
             } else {
                 newElement = this.range.startContainer.parentElement;
             }
-            if (newElement.tagName === "SPAN") {
+            if (newElement.tagName === "SPAN" && newElement !== editableElement) {
                 rangeTypes = rangeTypes.concat((newElement.getAttribute("data-type") || "").split(" "));
                 this.range.setStart(newElement.firstChild, 0);
                 this.range.setEnd(newElement.lastChild, newElement.lastChild.textContent.length || 0);
@@ -642,8 +1038,7 @@ export class Toolbar {
         let contents;
         let html;
         let needWrapTarget;
-        if (this.range.startContainer.nodeType === 3 && this.range.startContainer.parentElement.tagName === "SPAN" &&
-            isSameNode) {
+        if (getInlineRangeElement(this.range.startContainer, editableElement) && isSameNode) {
             if (this.range.startOffset > -1 && this.range.endOffset <= this.range.endContainer.textContent.length) {
                 needWrapTarget = this.range.startContainer.parentElement;
             }
@@ -664,7 +1059,7 @@ export class Toolbar {
                         this.range.endContainer.nextSibling.parentElement === this.range.endContainer.parentElement
                     )
                 ) &&
-                !(this.range.startOffset === 1 && this.range.startContainer.textContent.startsWith(Constants.ZWSP))) {
+                !(rangeStartMarkerLength > 0 && this.range.startOffset <= rangeStartMarkerLength)) {
                 // 切割元素
                 const parentElement = this.range.startContainer.parentElement;
                 const afterElement = document.createElement("span");
@@ -672,6 +1067,7 @@ export class Toolbar {
                 for (let i = 0; i < attributes.length; i++) {
                     afterElement.setAttribute(attributes[i].name, attributes[i].value);
                 }
+                prepareInlineElementBoundaryMutation(this.range);
                 this.range.insertNode(document.createElement("wbr"));
                 html = nodeElement.outerHTML;
                 contents = this.range.extractContents();
@@ -685,17 +1081,18 @@ export class Toolbar {
         let isEndSpan = false;
         // https://github.com/siyuan-note/siyuan/issues/7200
         if (this.range.endOffset === this.range.endContainer.textContent.length &&
-            !["DIV", "TD", "TH", "TR"].includes(this.range.endContainer.parentElement.tagName) &&
+            canExpandInlineRangeToParent(this.range.endContainer, editableElement) &&
             !hasNextSibling(this.range.endContainer)) {
             this.range.setEndAfter(this.range.endContainer.parentElement);
             isEndSpan = true;
         }
         if (this.range.startOffset === 0 &&
-            !["DIV", "TD", "TH", "TR"].includes(this.range.startContainer.parentElement.tagName) &&
+            canExpandInlineRangeToParent(this.range.startContainer, editableElement) &&
             !hasPreviousSibling(this.range.startContainer)) {
             this.range.setStartBefore(this.range.startContainer.parentElement);
         }
         if (!html) {
+            prepareInlineElementBoundaryMutation(this.range);
             this.range.insertNode(document.createElement("wbr"));
             html = nodeElement.outerHTML;
             contents = this.range.extractContents();
@@ -721,8 +1118,10 @@ export class Toolbar {
                     emptyNode = this.range.startContainer as HTMLElement;
                 }
             }
-            if (emptyNode && emptyNode.nodeType !== 3 && emptyNode.textContent.replace(Constants.ZWSP, "") === "" &&
-                !["TD", "TH", "BR"].includes(emptyNode.tagName)) {
+            if (emptyNode && emptyNode.nodeType !== 3 &&
+                (hasSemanticInlineType(emptyNode.getAttribute("data-type")) ?
+                    getSemanticInlineVisibleText(emptyNode) : emptyNode.textContent.replace(Constants.ZWSP, "")) === "" &&
+                canRemoveEmptyInlineElement(emptyNode, editableElement)) {
                 emptyNode.remove();
             }
         }
@@ -735,19 +1134,19 @@ export class Toolbar {
                     for (let i = 0; i < attributes.length; i++) {
                         spanElement.setAttribute(attributes[i].name, attributes[i].value);
                     }
-                    spanElement.innerHTML = item.textContent;
+                    spanElement.textContent = item.textContent;
                     item.replaceWith(spanElement);
                 }
             });
         }
-        const toolbarElement = isMobile() ? document.querySelector("#keyboardToolbar .keyboard__dynamic").nextElementSibling : this.element;
+        const toolbarElement = isMobile() ? document.querySelector("#keyboardToolbar .keyboard__dynamic") : this.element;
         const actionBtn = action === "toolbar" ? toolbarElement.querySelector(`[data-type="${type}"]`) : undefined;
         const newNodes: Node[] = [];
         let startContainer: Node;
         let endContainer: Node;
         let startOffset: number;
         let endOffset: number;
-        const shouldRemove = remove ?? (type === "clear" ||
+        const shouldRemove = remove ?? removeFormat ?? (type === "clear" ||
             actionBtn?.classList.contains("protyle-toolbar__item--current") || (
             action === "range" && rangeTypes.length > 0 && rangeTypes.includes(type) && !textObj
         ));
@@ -781,7 +1180,7 @@ export class Toolbar {
                     }
                     const inlineElement = document.createElement("span");
                     inlineElement.setAttribute("data-type", rangeTypes.join(" "));
-                    inlineElement.textContent = Constants.ZWSP;
+                    inlineElement.textContent = getInlinePlaceholder(rangeTypes.join(" "));
                     newNodes.push(inlineElement);
                     startContainer = newNodes[0].firstChild;
                 }
@@ -790,6 +1189,7 @@ export class Toolbar {
             }
             contents.childNodes.forEach((item: HTMLElement) => {
                 if (item.nodeType !== 3 && item.tagName !== "BR" && item.tagName !== "IMG" && !item.classList.contains("img")) {
+                    const wasSemanticInline = hasSemanticInlineType(item.getAttribute("data-type"));
                     const types = (item.getAttribute("data-type") || "").split(" ");
                     if (type === "clear") {
                         for (let i = 0; i < types.length; i++) {
@@ -814,7 +1214,11 @@ export class Toolbar {
                         });
                     }
                     if (types.length === 0) {
-                        newNodes.push(document.createTextNode(item.textContent));
+                        if (wasSemanticInline) {
+                            removeSemanticInlineExternalBoundaries(item);
+                        }
+                        newNodes.push(document.createTextNode(wasSemanticInline ?
+                            stripSemanticInternalMarkerPrefix(item.textContent) : item.textContent));
                     } else {
                         if (type === "clear") {
                             item.style.color = "";
@@ -823,8 +1227,17 @@ export class Toolbar {
                             item.style.textShadow = "";
                             item.style.backgroundColor = "";
                             item.style.fontSize = "";
+                            item.style.fontFamily = "";
+                            item.style.direction = "";
+                            item.style.unicodeBidi = "";
                         }
                         item.setAttribute("data-type", types.join(" "));
+                        if (hasSemanticInlineType(types.join(" "))) {
+                            setSemanticInlineElementMarker(item, "canonical");
+                        } else if (wasSemanticInline) {
+                            removeSemanticInlineExternalBoundaries(item);
+                            setSemanticInlineElementMarker(item, "remove");
+                        }
                         newNodes.push(item);
                     }
                 } else {
@@ -833,10 +1246,11 @@ export class Toolbar {
             });
         } else {
             // 添加
-            if (!this.element.classList.contains("fn__none") && type !== "text" && actionBtn) {
+            if (actionBtn && type !== "text" && !toolbarElement.classList.contains("fn__none")) {
                 actionBtn.classList.add("protyle-toolbar__item--current");
             }
-            if (selectText === "") {
+            if (selectText === "" || (type === "text" && textObj?.type === "fontFamily" &&
+                !selectText.split(Constants.ZWSP).join("") && contents.childNodes.length === 0)) {
                 const inlineElement = document.createElement("span");
                 rangeTypes.push(type);
 
@@ -856,8 +1270,8 @@ export class Toolbar {
                     }
                 }
                 inlineElement.setAttribute("data-type", [...new Set(rangeTypes)].join(" "));
-                inlineElement.textContent = Constants.ZWSP;
-                setFontStyle(inlineElement, textObj);
+                inlineElement.textContent = getInlinePlaceholder(inlineElement.getAttribute("data-type"));
+                setFontStyle(inlineElement, textObj, this.inlineRenderDraft);
                 newNodes.push(inlineElement);
                 keepZWPS = true;
             } else {
@@ -879,14 +1293,15 @@ export class Toolbar {
                         if (item.textContent) {
                             const inlineElement = document.createElement("span");
                             inlineElement.setAttribute("data-type", type);
-                            inlineElement.textContent = item.textContent;
+                            inlineElement.textContent = hasSemanticInlineType(type) ?
+                                normalizeSemanticInternalMarkerPrefix(item.textContent) : item.textContent;
                             if (type === "a") {
                                 if (!inlineElement.textContent) {
                                     inlineElement.textContent = "*";
                                 }
                                 textObj.color = textObj.color.split(Constants.ZWSP)[0];
                             }
-                            setFontStyle(inlineElement, textObj);
+                            setFontStyle(inlineElement, textObj, this.inlineRenderDraft);
 
                             if (type === "text" && !inlineElement.getAttribute("style")) {
                                 newNodes.push(item);
@@ -895,7 +1310,13 @@ export class Toolbar {
                             }
                         }
                     } else if (item.nodeType === 1) {
+                        const wasSemanticInline = hasSemanticInlineType(item.getAttribute("data-type"));
                         let types = (item.getAttribute("data-type") || "").split(" ");
+                        if (type === "text" && textObj?.type === "fontFamily" &&
+                            hasInlineFontFamilyExcludedType(types)) {
+                            newNodes.push(item);
+                            return;
+                        }
                         for (let i = 0; i < types.length; i++) {
                             // "backslash", "virtual-block-ref", "search-mark" 只能单独存在
                             if (["backslash", "virtual-block-ref", "search-mark"].includes(types[i])) {
@@ -971,13 +1392,18 @@ export class Toolbar {
                         types = [...new Set(types)];
                         if (item.tagName !== "BR" && item.tagName !== "IMG" && !types.includes("img")) {
                             item.setAttribute("data-type", types.join(" "));
+                            if (hasSemanticInlineType(types.join(" "))) {
+                                setSemanticInlineElementMarker(item, "canonical");
+                            } else if (wasSemanticInline) {
+                                setSemanticInlineElementMarker(item, "remove");
+                            }
                             if (type === "a") {
                                 if (!item.textContent) {
                                     item.textContent = "*";
                                 }
                                 textObj.color = textObj.color.split(Constants.ZWSP)[0];
                             }
-                            setFontStyle(item, textObj);
+                            setFontStyle(item, textObj, this.inlineRenderDraft);
                             if (types.includes("text") && !item.getAttribute("style")) {
                                 if (types.length === 1) {
                                     const tempText = document.createTextNode(item.textContent);
@@ -1002,10 +1428,25 @@ export class Toolbar {
         }
         // 插入元素
         for (let i = newNodes.length - 1; i > -1; i--) {
-            this.range.insertNode(newNodes[i]);
+            const node = newNodes[i];
+            if (occlusionID && node instanceof HTMLElement && node.matches('span[data-type~="mark"]')) {
+                node.dataset.occlusionId = occlusionID;
+            }
+            this.range.insertNode(node);
         }
-        if (newNodes.length === 1 && newNodes[0].textContent === Constants.ZWSP) {
-            this.range.setStart(newNodes[0], 1);
+        if (newNodes.length === 1 && (newNodes[0].textContent === Constants.ZWSP ||
+            (newNodes[0].nodeType !== Node.TEXT_NODE && hasSemanticInlineType(
+                (newNodes[0] as HTMLElement).getAttribute("data-type")) &&
+                getSemanticInternalMarkerPrefixLength(newNodes[0].textContent) === newNodes[0].textContent.length))) {
+            const semanticTextNode = newNodes[0].nodeType === Node.ELEMENT_NODE &&
+                hasSemanticInlineType((newNodes[0] as HTMLElement).getAttribute("data-type")) ?
+                getSemanticInlineFirstTextNode(newNodes[0] as HTMLElement) : undefined;
+            if (semanticTextNode) {
+                this.range.setStart(semanticTextNode,
+                    getSemanticInternalMarkerPrefixLength(semanticTextNode.data));
+            } else {
+                this.range.setStart(newNodes[0], 1);
+            }
             this.range.collapse(true);
             if (newNodes[0].nodeType !== 3) {
                 // 不选中后，ctrl+g 光标重置
@@ -1036,7 +1477,8 @@ export class Toolbar {
                     }
                 }
                 if (currentNode && currentNode.nodeType !== 3) {
-                    if (mergeSameInlineElement(currentNode, previousElement)) {
+                    if (currentNode.dataset.occlusionId === previousElement?.dataset?.occlusionId &&
+                        mergeSameInlineElement(currentNode, previousElement)) {
                         const currentType = (currentNode.getAttribute("data-type") || "").split(" ");
                         if (!currentType.includes("inline-math")) {
                             if (i === 0) {
@@ -1101,9 +1543,6 @@ export class Toolbar {
                 } else {
                     const currentType = currentNode.nodeType === 3 ? [] : (currentNode.getAttribute("data-type") || "").split(" ");
                     if (currentType.includes("code") || currentType.includes("tag") || currentType.includes("kbd")) {
-                        if (!currentNode.textContent.startsWith(Constants.ZWSP)) {
-                            currentNode.insertAdjacentText("afterbegin", Constants.ZWSP);
-                        }
                         if (!previousElement || (previousElement.nodeType === 3 && previousElement.textContent.endsWith("\n"))) {
                             currentNode.insertAdjacentText("beforebegin", Constants.ZWSP);
                         }
@@ -1119,6 +1558,7 @@ export class Toolbar {
                 }
             }
         }
+        normalizeSemanticInlineElements(nodeElement);
         nodeElement.setAttribute("updated", dayjs().format("YYYYMMDDHHmmss"));
         if (!isBatch) {
             updateTransaction(protyle, nodeElement, html, undoContext);
@@ -1150,22 +1590,61 @@ export class Toolbar {
             const showMenuTypes = (showMenuElement.getAttribute("data-type") || "").split(" ");
             if (type === "inline-math") {
                 mathRender(nodeElement);
-                if (!isBatch && selectText === "" && showMenuTypes.includes("inline-math")) {
+                if (!isBatch && this.inlineRenderDraft === undefined && selectText === "" && showMenuTypes.includes("inline-math")) {
                     protyle.toolbar.showRender(protyle, showMenuElement, undefined, html);
                 }
             } else if (type === "inline-memo") {
-                if (!isBatch && !showMenuElement.getAttribute("data-inline-memo-content") &&
-                    showMenuTypes.includes("inline-memo")) {
+                if (!isBatch && this.inlineRenderDraft === undefined && showMenuTypes.includes("inline-memo")) {
                     protyle.toolbar.showRender(protyle, showMenuElement, newNodes as Element[], html);
                 }
             } else if (type === "a") {
                 if (!isBatch && showMenuTypes.includes("a") &&
-                    (showMenuElement.textContent.replace(Constants.ZWSP, "") === "" || !showMenuElement.getAttribute("data-href"))) {
+                    ((hasSemanticInlineType(showMenuElement.getAttribute("data-type")) ?
+                        getSemanticInlineVisibleText(showMenuElement) :
+                        showMenuElement.textContent.replace(Constants.ZWSP, "")) === "" ||
+                        !showMenuElement.getAttribute("data-href"))) {
                     linkMenu(protyle, showMenuElement, showMenuElement.getAttribute("data-href") ? true : false);
                 }
             }
         }
+        // 新建空标签后进入标签搜索状态，便于选择已有标签
+        if (type === "tag" && !isBatch) {
+            const tagElement = newNodes.find((item): item is HTMLElement =>
+                item.nodeType === Node.ELEMENT_NODE &&
+                ((item as HTMLElement).getAttribute("data-type") || "").split(" ").includes("tag"));
+            if (tagElement && getSemanticInlineVisibleText(tagElement) === "") {
+                protyle.hint.startHashTagSearch(protyle, tagElement);
+            }
+        }
         return newNodes;
+    }
+
+    public openNewInlineRenderSheet(protyle: IProtyle, type: "inline-math" | "inline-memo", initial: string) {
+        if (protyle.disabled) return;
+        const selection = createNewFileSelectionContext(protyle, this.range);
+        if (!selection) return;
+        const title = type === "inline-math" ? window.siyuan.languages["inline-math"] : window.siyuan.languages.memo;
+        const sheet = openMobileEditorSheet(protyle, title, `<div class="b3-dialog__content editor-tool-sheet__content">
+    <textarea class="b3-text-field editor-tool-sheet__text" spellcheck="false" aria-label="${escapeAttr(title)}"></textarea>
+</div>${mobileEditorSheetActions(window.siyuan.languages.confirm)}`, {
+            range: this.range,
+            save: () => {
+                const value = type === "inline-math" ? input.value.replace(/[\r\n]+/g, "") : input.value;
+                if (!value) return;
+                if (!isNewFileSelectionValid(protyle, selection)) return false;
+                this.range = selection.range.cloneRange();
+                this.inlineRenderDraft = value;
+                try {
+                    this.setInlineMark(protyle, type, "range", {type, color: value});
+                } finally {
+                    this.inlineRenderDraft = undefined;
+                }
+            },
+        });
+        if (!sheet) return;
+        const input = sheet.dialog.element.querySelector("textarea");
+        input.value = initial;
+        sheet.dialog.focusWhenReady(() => input, {select: true, showKeyboard: true});
     }
 
     public showRender(protyle: IProtyle, renderElement: Element, updateElements?: Element[],
@@ -1181,8 +1660,9 @@ export class Toolbar {
         if (!nodeElement) {
             return;
         }
+        const mobile = isMobile();
         // https://github.com/siyuan-note/siyuan/issues/17814
-        nodeElement.setAttribute(Constants.ATTRIBUTE_EDITING, "true");
+        if (!mobile) nodeElement.setAttribute(Constants.ATTRIBUTE_EDITING, "true");
         hideElements(["hint", "select"], protyle);
         window.siyuan.menus.menu.remove();
         const id = nodeElement.getAttribute("data-node-id");
@@ -1198,8 +1678,8 @@ export class Toolbar {
                 }
             });
         }
-        let title = "HTML";
-        let placeholder = "";
+        let title = types.includes("NodeCodeBlock") ? window.siyuan.languages.code : "HTML";
+        const placeholder = "";
         const isInlineMemo = types.includes("inline-memo");
         switch (renderElement.getAttribute("data-subtype")) {
             case "abc":
@@ -1217,12 +1697,6 @@ export class Toolbar {
             case "mermaid":
                 title = "Mermaid";
                 break;
-            case "mindmap":
-                placeholder = `- foo
-  - bar
-- baz`;
-                title = window.siyuan.languages.mindmap;
-                break;
             case "plantuml":
                 title = "UML";
                 break;
@@ -1239,32 +1713,32 @@ export class Toolbar {
         } else if (isInlineMemo) {
             title = window.siyuan.languages.memo;
         }
-        this.subElement.style.padding = "0";
-        this.subElement.style.display = "flex";
-        this.subElement.style.flexDirection = "column";
-        if (!isMobile()) {
+        if (!mobile) {
+            this.subElement.style.padding = "0";
+            this.subElement.style.display = "flex";
+            this.subElement.style.flexDirection = "column";
             // 初始宽度由面板决定，滚动区与文本域 width:100% 跟随，拖拽缩放后由 moveResize 改写面板宽度
             this.subElement.style.width = Math.max(480, renderElement.clientWidth * 0.7) + "px";
-        }
-        this.subElement.innerHTML = `<div class="fn__flex-column"><div class="block__icons block__icons--menu fn__flex" style="border-radius: var(--b3-border-radius-b) var(--b3-border-radius-b) 0 0;">
+            this.subElement.innerHTML = `<div class="fn__flex-column"><div class="block__icons block__icons--menu fn__flex" style="border-radius: var(--b3-border-radius-b) var(--b3-border-radius-b) 0 0;">
     <span class="fn__flex-1 resize__move" style="line-height: 24px;">
         ${title}
     </span>
     <span class="fn__space"></span>
-    <button data-type="refresh" class="block__icon block__icon--show b3-tooltips b3-tooltips__nw block__icon--active${types.includes("NodeBlockQueryEmbed") ? " fn__none" : ""}" aria-label="${window.siyuan.languages.refresh}"><svg><use xlink:href="#iconRefresh"></use></svg></button>
+    <button data-type="refresh" class="block__icon block__icon--show b3-tooltips b3-tooltips__n block__icon--active${types.includes("NodeBlockQueryEmbed") ? " fn__none" : ""}" aria-label="${window.siyuan.languages.refresh}"><svg><use xlink:href="#iconRefresh"></use></svg></button>
     <span class="fn__space"></span>
-    <button data-type="before" class="block__icon block__icon--show b3-tooltips b3-tooltips__nw${protyle.disabled ? " fn__none" : ""}" aria-label="${window.siyuan.languages.insertBefore}"><svg><use xlink:href="#iconBefore"></use></svg></button>
+    <button data-type="before" class="block__icon block__icon--show b3-tooltips b3-tooltips__n${protyle.disabled ? " fn__none" : ""}" aria-label="${window.siyuan.languages.insertBefore}"><svg><use xlink:href="#iconBefore"></use></svg></button>
     <span class="fn__space${protyle.disabled ? " fn__none" : ""}"></span>
-    <button data-type="after" class="block__icon block__icon--show b3-tooltips b3-tooltips__nw${protyle.disabled ? " fn__none" : ""}" aria-label="${window.siyuan.languages.insertAfter}"><svg><use xlink:href="#iconAfter"></use></svg></button>
+    <button data-type="after" class="block__icon block__icon--show b3-tooltips b3-tooltips__n${protyle.disabled ? " fn__none" : ""}" aria-label="${window.siyuan.languages.insertAfter}"><svg><use xlink:href="#iconAfter"></use></svg></button>
     <span class="fn__space${protyle.disabled ? " fn__none" : ""}"></span>
-    <button data-type="export" class="block__icon block__icon--show b3-tooltips b3-tooltips__nw" aria-label="${window.siyuan.languages.export} ${window.siyuan.languages.image}"><svg><use xlink:href="#iconImage"></use></svg></button>
+    <button data-type="export" class="block__icon block__icon--show b3-tooltips b3-tooltips__n${getHostCapabilities().documentImportExport ? "" : " fn__none"}" aria-label="${window.siyuan.languages.export} ${window.siyuan.languages.image}"><svg><use xlink:href="#iconDownload"></use></svg></button>
+    <span class="fn__space${getHostCapabilities().documentImportExport ? "" : " fn__none"}"></span>
+    <button data-type="pin" class="block__icon block__icon--show b3-tooltips b3-tooltips__n" aria-label="${window.siyuan.languages.pin}"><svg><use xlink:href="#iconPin"></use></svg></button>
     <span class="fn__space"></span>
-    <button data-type="pin" class="block__icon block__icon--show b3-tooltips b3-tooltips__nw" aria-label="${window.siyuan.languages.pin}"><svg><use xlink:href="#iconPin"></use></svg></button>
-    <span class="fn__space"></span>
-    <button data-type="close" class="block__icon block__icon--show b3-tooltips b3-tooltips__nw" aria-label="${window.siyuan.languages.close}"><svg><use xlink:href="#iconClose"></use></svg></button>
+    <button data-type="close" class="block__icon block__icon--show b3-tooltips b3-tooltips__n" aria-label="${window.siyuan.languages.close}"><svg><use xlink:href="#iconClose"></use></svg></button>
 </div>
 <div class="protyle-util__scroll"><div class="fn__flex"><div class="protyle-linenumber__rows"></div><textarea ${protyle.disabled ? " readonly" : ""} spellcheck="false" class="b3-text-field b3-text-field--text fn__flex-1" placeholder="${placeholder}" style="overflow:hidden;resize:none;font-family: var(--b3-font-family-editor-code, var(--b3-font-family-code));font-weight: var(--b3-font-weight-editor-code, 400);"></textarea></div></div></div>
 <div class="resize__rd"></div><div class="resize__ld"></div><div class="resize__lt"></div><div class="resize__rt"></div><div class="resize__r"></div><div class="resize__d"></div><div class="resize__t"></div><div class="resize__l"></div>`;
+        }
         const gutter = this.subElement.querySelector(".protyle-linenumber__rows") as HTMLElement;
         const renderTextareaLineNumber = () => {
             // textarea 末尾的 \n 视觉上会占一行空行，行号需保留该空行，故不去除末尾空串
@@ -1301,10 +1775,6 @@ export class Toolbar {
         };
         const autoHeight = () => {
             renderTextareaLineNumber();
-            if (isMobile()) {
-                setPosition(this.subElement, 0, 0);
-                return;
-            }
             if (this.subElement.firstElementChild.getAttribute("data-drag") === "true") {
                 if (textElement.getBoundingClientRect().bottom > window.innerHeight) {
                     this.subElement.style.top = window.innerHeight - this.subElement.clientHeight + "px";
@@ -1326,8 +1796,8 @@ export class Toolbar {
             this.subElement.querySelector('[data-type="pin"]').setAttribute("aria-label", window.siyuan.languages.pin);
             hideElements(["util"], protyle);
         };
-        const headerElement = this.subElement.querySelector(".block__icons");
-        headerElement.addEventListener("click", (event: MouseEvent) => {
+        const headerElement = !mobile && this.subElement.querySelector(".block__icons");
+        if (headerElement) headerElement.addEventListener("click", (event: MouseEvent) => {
             const target = event.target as HTMLElement;
             const btnElement = hasClosestByClassName(target, "b3-tooltips");
             if (!btnElement) {
@@ -1376,17 +1846,23 @@ export class Toolbar {
             }
         });
         const exportImg = () => {
+            if (!getHostCapabilities().documentImportExport) {
+                return;
+            }
             const msgId = showMessage(window.siyuan.languages.exporting, 0);
             if (renderElement.getAttribute("data-subtype") === "plantuml") {
-                fetch(renderElement.querySelector("object").getAttribute("data")).then(function (response) {
-                    return response.blob();
-                }).then(function (blob) {
-                    const formData = new FormData();
-                    formData.append("file", blob);
-                    formData.append("type", "image/svg+xml");
-                    fetchPost("/api/export/exportAsFile", formData, (response) => {
+                getPlantumlImageBlob(renderElement).then(async (blob) => {
+                    if (!blob) {
+                        return;
+                    }
+                    const formData = new ContractFormData({file: blob, type: blob.type.split(";")[0]});
+                    await fetchPost("/api/export/exportAsFile", formData, (response) => {
                         saveExportFile(response.data.file, msgId);
                     });
+                }).catch((error) => {
+                    showMessage(escapeHtml(String(error)), 6000, "error");
+                }).finally(() => {
+                    hideMessage(msgId);
                 });
                 return;
             }
@@ -1395,9 +1871,7 @@ export class Toolbar {
                     (renderElement as HTMLHtmlElement).style.display = "inline-block";
                     window.htmlToImage.toBlob(renderElement).then(blob => {
                         (renderElement as HTMLHtmlElement).style.display = "";
-                        const formData = new FormData();
-                        formData.append("file", blob);
-                        formData.append("type", "image/png");
+                        const formData = new ContractFormData({file: blob, type: "image/png"});
                         fetchPost("/api/export/exportAsFile", formData, (response) => {
                             saveExportFile(response.data.file, msgId);
                         });
@@ -1405,17 +1879,22 @@ export class Toolbar {
                 });
             }, Constants.TIMEOUT_LOAD);
         };
-        const textElement = this.subElement.querySelector(".b3-text-field") as HTMLTextAreaElement;
-        if (types.includes("NodeHTMLBlock")) {
-            textElement.value = renderElement.querySelector("protyle-html").getAttribute("data-content") || "";
-        } else if (isInlineMemo) {
-            textElement.value = Lute.UnEscapeHTMLStr(renderElement.getAttribute("data-inline-memo-content") || "");
-        } else {
-            textElement.value = Lute.UnEscapeHTMLStr(renderElement.getAttribute("data-content") || "");
-        }
+        const textElement = mobile ? document.createElement("textarea") :
+            this.subElement.querySelector<HTMLTextAreaElement>(".b3-text-field");
+        const readSource = () => {
+            if (types.includes("NodeHTMLBlock")) {
+                return renderElement.querySelector("protyle-html")?.getAttribute("data-content") || "";
+            }
+            if (isInlineMemo) {
+                return decodeInlineMemoContent(renderElement.getAttribute("data-inline-memo-content") || "");
+            }
+            return Lute.UnEscapeHTMLStr(renderElement.getAttribute("data-content") || "");
+        };
+        const initialSource = readSource();
+        textElement.value = initialSource;
         const oldTextValue = textElement.value;
         let focusBeforeRender = false;
-        textElement.addEventListener("input", (event) => {
+        if (!mobile) textElement.addEventListener("input", (event) => {
             if (!renderElement.parentElement) {
                 return;
             }
@@ -1434,11 +1913,11 @@ export class Toolbar {
                 }
                 inlineMemoElements.forEach((item) => {
                     if (item.nodeType !== 3) {
-                        item.setAttribute("data-inline-memo-content", window.DOMPurify.sanitize(textElement.value));
+                        item.setAttribute("data-inline-memo-content", encodeInlineMemoContent(textElement.value));
                     }
                 });
             } else {
-                renderElement.setAttribute("data-content", Lute.EscapeHTMLStr(textElement.value));
+                renderElement.setAttribute("data-content", escapeHtmlTextAndAttr(textElement.value));
                 renderElement.removeAttribute("data-render");
             }
             if (!types.includes("NodeBlockQueryEmbed") || !types.includes("NodeHTMLBlock") || !isInlineMemo) {
@@ -1447,9 +1926,10 @@ export class Toolbar {
             event.stopPropagation();
         });
         textElement.addEventListener("keydown", (event: KeyboardEvent) => {
+            if (mobile && event.key === "Escape") return;
             event.stopPropagation();
             // 阻止 ctrl+m 缩小窗口 https://github.com/siyuan-note/siyuan/issues/5541
-            if (matchHotKey(window.siyuan.config.keymap.editor.insert["inline-math"].custom, event)) {
+            if (matchHotKey(window.siyuan.config.keymap.editor.insert["inline-math"], event)) {
                 event.preventDefault();
                 return;
             }
@@ -1457,8 +1937,12 @@ export class Toolbar {
                 return;
             }
             if (event.key === "Escape" || matchHotKey("⌘↩", event)) {
-                closeRender();
-            } else if (types.includes("inline-math") && !event.altKey && !event.shiftKey && isNotCtrl(event) &&
+                if (mobile) {
+                    void mobileSheet?.dialog.requestClose("confirm");
+                } else {
+                    closeRender();
+                }
+            } else if (!mobile && types.includes("inline-math") && !event.altKey && !event.shiftKey && isNotCtrl(event) &&
                 textElement.selectionStart === textElement.selectionEnd &&
                 ((event.key === "ArrowLeft" && textElement.selectionStart === 0) ||
                     (event.key === "ArrowRight" && textElement.selectionEnd === textElement.value.length))) {
@@ -1473,8 +1957,14 @@ export class Toolbar {
                 return;
             }
         });
-        this.subElementResizeCB = renderTextareaLineNumber;
-        this.subElementCloseCB = () => {
+        const commit = () => {
+            if (mobile && types.includes("inline-math")) textElement.value = textElement.value.replace(/[\r\n]+/g, "");
+            if (mobile) {
+                if (oldTextValue === textElement.value) return;
+                if (!protyle.wysiwyg.element.contains(renderElement) || readSource() !== initialSource ||
+                    (types.includes("NodeHTMLBlock") && !renderElement.querySelector("protyle-html"))) return false;
+                nodeElement.setAttribute(Constants.ATTRIBUTE_EDITING, "true");
+            }
             const noChange = !renderElement.parentElement || protyle.disabled ||
                 (textElement.value && oldTextValue === textElement.value);
             let inlineLastNode: Element;
@@ -1522,14 +2012,13 @@ export class Toolbar {
                             inlineLastNode = item;
                         }
                     } else if (item.nodeType !== 3) {
-                        // 行级备注自动移除换行  https://ld246.com/article/1664205917326
-                        item.setAttribute("data-inline-memo-content", window.DOMPurify.sanitize(textElement.value));
+                        item.setAttribute("data-inline-memo-content", encodeInlineMemoContent(textElement.value));
                     }
                 });
             } else if (types.includes("inline-math") && !noChange) {
                 // 行内数学公式不允许换行 https://github.com/siyuan-note/siyuan/issues/2187
                 if (textElement.value) {
-                    renderElement.setAttribute("data-content", Lute.EscapeHTMLStr(textElement.value));
+                    renderElement.setAttribute("data-content", escapeHtmlTextAndAttr(textElement.value));
                     renderElement.removeAttribute("data-render");
                     processRender(renderElement);
                 } else {
@@ -1538,7 +2027,7 @@ export class Toolbar {
                     renderElement.outerHTML = "<wbr>";
                 }
             } else if (!noChange) {
-                renderElement.setAttribute("data-content", Lute.EscapeHTMLStr(textElement.value));
+                renderElement.setAttribute("data-content", escapeHtmlTextAndAttr(textElement.value));
                 renderElement.removeAttribute("data-render");
                 if (types.includes("NodeBlockQueryEmbed")) {
                     blockRender(protyle, renderElement);
@@ -1548,11 +2037,11 @@ export class Toolbar {
                 }
             }
             // 光标定位
-            if (getSelection().rangeCount === 0 ||
+            if ((mobile && !noChange && this.range) || getSelection().rangeCount === 0 ||
                 // $$ 中间输入后再 ESC 光标无法定位
                 (getSelection().rangeCount > 0 && hasClosestByClassName(getSelection().getRangeAt(0).startContainer, "protyle-util"))
             ) {  // https://ld246.com/article/1665306093005
-                if (renderElement.tagName === "SPAN") {
+                if (renderElement.tagName === "SPAN" && this.range) {
                     if (inlineLastNode) {
                         if (inlineLastNode.parentElement) {
                             this.range.setStartAfter(inlineLastNode);
@@ -1564,6 +2053,16 @@ export class Toolbar {
                     } else if (renderElement.parentElement) {
                         if (focusBeforeRender) {
                             this.range.setStartBefore(renderElement);
+                        } else if (types.includes("inline-math")) {
+                            // 在公式外的文本节点中恢复光标，为输入法提供可编辑的组合输入位置。
+                            let textNode = renderElement.nextSibling as Text;
+                            if (!textNode || textNode.nodeType !== Node.TEXT_NODE) {
+                                textNode = document.createTextNode(Constants.ZWSP);
+                                renderElement.after(textNode);
+                            } else if (!textNode.data.startsWith(Constants.ZWSP)) {
+                                textNode.insertData(0, Constants.ZWSP);
+                            }
+                            this.range.setStart(textNode, 1);
                         } else {
                             this.range.setStartAfter(renderElement);
                         }
@@ -1608,22 +2107,62 @@ export class Toolbar {
                 updateTransaction(protyle, nodeElement, html);
             }
         };
-        this.subElement.style.zIndex = (++window.siyuan.zIndex).toString();
-        this.subElement.classList.remove("fn__none");
         const nodeRect = renderElement.getBoundingClientRect();
         this.element.classList.add("fn__none");
-        autoHeight();
-        if (!protyle.disabled) {
-            textElement.select();
-        }
-        forEachPluginSubscriber("open-noneditableblock", eventBus => {
-            eventBus.emit("open-noneditableblock", {
-                protyle,
-                toolbar: this,
-                blockElement: nodeElement,
-                renderElement,
+        let mobileSheet: ReturnType<typeof openMobileEditorSheet>;
+        if (mobile) {
+            const actions = [
+                ...(!protyle.disabled && !isInlineMemo && !types.includes("inline-math") ?
+                    [{type: "before", title: window.siyuan.languages.insertBefore, icon: "Before"},
+                        {type: "after", title: window.siyuan.languages.insertAfter, icon: "After"}] : []),
+                ...(getHostCapabilities().documentImportExport && renderElement.classList.contains("render-node") &&
+                    !types.includes("inline-math") ?
+                    [{type: "export", title: `${window.siyuan.languages.export} ${window.siyuan.languages.image}`, icon: "Download"}] : []),
+            ];
+            mobileSheet = openMobileEditorSheet(protyle, title, `<div class="b3-dialog__content editor-tool-sheet__content">
+    ${actions.length ? `<div class="block__icons">${actions.map(action =>
+        `<button type="button" class="block__icon block__icon--show" data-render-action="${action.type}" aria-label="${escapeAttr(action.title)}"><svg><use xlink:href="#icon${action.icon}"></use></svg></button>`
+    ).join("")}</div>` : ""}
+</div>${mobileEditorSheetActions(window.siyuan.languages.confirm)}`, {
+                range: this.range,
+                save: protyle.disabled ? undefined : commit,
             });
-        });
+            if (!mobileSheet) return;
+            textElement.className = "b3-text-field editor-tool-sheet__text editor-tool-sheet__source";
+            textElement.readOnly = protyle.disabled;
+            textElement.spellcheck = false;
+            textElement.setAttribute("aria-label", title);
+            mobileSheet.dialog.element.querySelector(".editor-tool-sheet__content").append(textElement);
+            mobileSheet.dialog.element.querySelectorAll<HTMLButtonElement>("[data-render-action]").forEach(button => {
+                button.addEventListener("click", async () => {
+                    if (!mobileSheet.isCurrent() || !await mobileSheet.dialog.requestClose("confirm") ||
+                        !protyle.wysiwyg.element.contains(renderElement)) return;
+                    if (button.dataset.renderAction === "export") {
+                        exportImg();
+                    } else if (!protyle.disabled) {
+                        insertEmptyBlock(protyle, button.dataset.renderAction === "before" ? "beforebegin" : "afterend", id);
+                    }
+                });
+            });
+            if (!protyle.disabled) mobileSheet.dialog.focusWhenReady(() => textElement, {select: true, showKeyboard: true});
+        } else {
+            this.subElementResizeCB = renderTextareaLineNumber;
+            this.subElementCloseCB = commit;
+            this.subElement.style.zIndex = (++window.siyuan.zIndex).toString();
+            this.subElement.classList.remove("fn__none");
+            autoHeight();
+            if (!protyle.disabled) textElement.select();
+        }
+        if (areProtylePluginExtensionsEnabled(protyle)) {
+            forEachPluginSubscriber("open-noneditableblock", eventBus => {
+                eventBus.emit("open-noneditableblock", {
+                    protyle,
+                    toolbar: this,
+                    blockElement: nodeElement,
+                    renderElement,
+                });
+            });
+        }
     }
 
     public showCodeLanguage(protyle: IProtyle, languageElements: HTMLElement[]) {
@@ -1641,16 +2180,24 @@ export class Toolbar {
         hideElements(["hint"], protyle);
         window.siyuan.menus.menu.remove();
         this.range = getEditorRange(nodeElement);
-        this.subElement.innerHTML = `<div data-id="codeLanguage" class="fn__flex-column" style="max-height:50vh">
-    <input placeholder="${window.siyuan.languages.searchPlaceholder}" style="margin: 0 8px 4px 8px" class="b3-text-field"/>
+        const mobile = isMobile();
+        const sheet = mobile && openMobileEditorSheet(protyle, window.siyuan.languages.language,
+            `<div data-id="codeLanguage" class="b3-dialog__content editor-tool-sheet__content">
+    ${mobileEditorSearchInput()}
+    <div class="b3-list b3-list--background editor-tool-sheet__list"></div>
+</div>${mobileEditorSheetActions()}`, {range: this.range});
+        if (mobile && !sheet) return;
+        const panel = sheet ? sheet.dialog.element : this.subElement;
+        if (!sheet) panel.innerHTML = `<div data-id="codeLanguage" class="fn__flex-column" style="max-height:50vh">
+    <input spellcheck="false" placeholder="${window.siyuan.languages.searchPlaceholder}" style="margin: 0 8px 4px 8px" class="b3-text-field"/>
     <div class="b3-list fn__flex-1 b3-list--background" style="position: relative"></div>
 </div>`;
-        const listElement = this.subElement.lastElementChild.lastElementChild as HTMLElement;
+        const listElement = panel.querySelector<HTMLElement>(".b3-list");
 
         let html = `<div data-id="clearLanguage" class="b3-list-item">${window.siyuan.languages.clear}</div>`;
         let hljsLanguages = Constants.ALIAS_CODE_LANGUAGES.concat(window.hljs?.listLanguages() ?? []).sort();
 
-        if (hasPluginSubscriber("code-language-update")) {
+        if (areProtylePluginExtensionsEnabled(protyle) && hasPluginSubscriber("code-language-update")) {
             const eventDetail = {languages: hljsLanguages, type: "init", listElement};
             emitToPlugins("code-language-update", eventDetail);
             hljsLanguages = eventDetail.languages;
@@ -1661,17 +2208,29 @@ export class Toolbar {
         });
 
         listElement.innerHTML = html;
-        listElement.firstElementChild.nextElementSibling.classList.add("b3-list-item--focus");
+        listElement.firstElementChild.nextElementSibling?.classList.add("b3-list-item--focus");
 
-        const inputElement = this.subElement.querySelector("input");
+        const selectLanguage = (item: Element) => {
+            if (!item) return;
+            if (sheet) {
+                sheet.choose(range => {
+                    this.range = range;
+                    this.updateLanguage(languageElements, protyle, item.textContent);
+                });
+            } else {
+                this.updateLanguage(languageElements, protyle, item.textContent);
+            }
+        };
+        const inputElement = panel.querySelector("input");
         inputElement.addEventListener("keydown", (event: KeyboardEvent) => {
+            if (sheet && event.key === "Escape") return;
             event.stopPropagation();
             if (event.isComposing) {
                 return;
             }
             upDownHint(listElement, event);
             if (event.key === "Enter") {
-                this.updateLanguage(languageElements, protyle, this.subElement.querySelector(".b3-list-item--focus").textContent);
+                selectLanguage(listElement.querySelector(".b3-list-item--focus"));
                 event.preventDefault();
                 return;
             }
@@ -1694,7 +2253,7 @@ export class Toolbar {
 
         inputElement.addEventListener("input", (event) => {
             const value = inputElement.value.trim();
-            let matchLanguages;
+            let matchLanguages = hljsLanguages;
             let html = `<div data-id="clearLanguage" class="b3-list-item">${window.siyuan.languages.clear}</div>`;
             let isMatchLanguages = false;
             // Sort
@@ -1722,8 +2281,8 @@ export class Toolbar {
                 }
             }
 
-            if (hasPluginSubscriber("code-language-update")) {
-                const eventDetail = {languages: value ? matchLanguages : hljsLanguages, type: "match", value, listElement};
+            if (areProtylePluginExtensionsEnabled(protyle) && hasPluginSubscriber("code-language-update")) {
+                const eventDetail = {languages: matchLanguages, type: "match", value, listElement};
                 emitToPlugins("code-language-update", eventDetail);
                 matchLanguages = eventDetail.languages;
             }
@@ -1746,7 +2305,7 @@ export class Toolbar {
                 html += `<div data-id="customLanguage" class="b3-list-item"><b>${escapeHtml(value.replace(/`| /g, "_"))}</b></div>`;
             }
             listElement.innerHTML = html;
-            listElement.firstElementChild.nextElementSibling.classList.add("b3-list-item--focus");
+            listElement.firstElementChild.nextElementSibling?.classList.add("b3-list-item--focus");
             event.stopPropagation();
         });
         listElement.addEventListener("click", (event) => {
@@ -1755,8 +2314,13 @@ export class Toolbar {
             if (!listElement) {
                 return;
             }
-            this.updateLanguage(languageElements, protyle, listElement.textContent);
+            selectLanguage(listElement);
         });
+        this.element.classList.add("fn__none");
+        if (sheet) {
+            sheet.dialog.focusWhenReady(() => inputElement, {showKeyboard: true});
+            return;
+        }
         this.subElement.style.zIndex = (++window.siyuan.zIndex).toString();
         this.subElement.classList.remove("fn__none");
         /// #if !MOBILE
@@ -1765,7 +2329,6 @@ export class Toolbar {
         /// #else
         setPosition(this.subElement, 0, 0);
         /// #endif
-        this.element.classList.add("fn__none");
         inputElement.select();
     }
 
@@ -1780,42 +2343,25 @@ export class Toolbar {
         blockElement.classList.add("protyle-wysiwyg--select");
         window.siyuan.menus.menu.remove();
         this.subElement.style.width = window.innerWidth - 16 + "px";
-        this.subElement.style.padding = "0";
-        this.subElement.innerHTML = `<div class="block__icons">
-    <div class="block__logo">
-        <svg class="block__logoicon"><use xlink:href="#iconCheck"></use></svg> 
-        <span class="multiSelectCount">${protyle.wysiwyg.element.querySelectorAll(".protyle-wysiwyg--select").length}</span>
-    </div>
-    <span class="fn__flex-1"></span>
-    <button class="block__icon block__icon--show" data-type="menu" data-menu="true"><svg><use xlink:href="#iconMore"></use></svg></button>
-    <span class="fn__space"></span>
-    <button class="block__icon block__icon--show" data-type="exitMultiSelectMode"><svg><use xlink:href="#iconClose"></use></svg></button>
-</div>`;
+        renderMultiSelectToolbar(this.subElement, protyle.wysiwyg.element.querySelectorAll(".protyle-wysiwyg--select").length, () => {
+            protyle.gutter.renderMenu(protyle, protyle.wysiwyg.element.querySelector(".protyle-wysiwyg--select"));
+            window.siyuan.menus.menu.fullscreen();
+        }, () => {
+            this.closeMultiSelectMode();
+            hideElements(["select"], protyle);
+        }, () => {
+            window.getSelection()?.removeAllRanges();
+            activeBlur();
+            const elements = selectAllLoadedBlocks(protyle.wysiwyg.element);
+            updateMultiSelectToolbar(this.subElement, elements.length);
+            showSelectAllIncompleteTip(protyle);
+        });
         this.subElement.style.zIndex = (++window.siyuan.zIndex).toString();
         this.subElement.classList.remove("fn__none");
-        this.subElement.firstElementChild.addEventListener("click", (event) => {
-            let target = event.target as HTMLElement;
-            while (target && target !== this.subElement) {
-                if (target.dataset.type === "exitMultiSelectMode") {
-                    this.subElement.classList.add("fn__none");
-                    this.subElement.innerHTML = "";
-                    hideElements(["select"], protyle);
-                    event.preventDefault();
-                    event.stopPropagation();
-                    break;
-                } else if (target.dataset.type === "menu") {
-                    protyle.gutter.renderMenu(protyle, protyle.wysiwyg.element.querySelector(".protyle-wysiwyg--select"));
-                    window.siyuan.menus.menu.fullscreen();
-                    event.preventDefault();
-                    event.stopPropagation();
-                    break;
-                }
-                target = target.parentElement;
-            }
-        });
         setPosition(this.subElement, 8, 8);
         this.element.classList.add("fn__none");
         activeBlur();
+        showMessage(window.siyuan.languages.mobileMultiSelectTip);
     }
 
     public showTpl(protyle: IProtyle, nodeElement: HTMLElement, range: Range) {
@@ -1829,8 +2375,12 @@ export class Toolbar {
         this.range = range;
         hideElements(["hint"], protyle);
         window.siyuan.menus.menu.remove();
+        if (isMobile()) {
+            this.showMobileTemplateSheet(protyle, nodeElement, range);
+            return;
+        }
         this.subElement.innerHTML = `<div style="max-height:50vh" class="fn__flex">
-<div class="fn__flex-column" style="${isMobile() ? "width: 100%" : "width: 256px"}">
+<div class="fn__flex-column" style="width: 256px">
     <div class="fn__flex" style="margin: 0 8px 4px 8px">
         <input class="b3-text-field fn__flex-1"/>
         <span class="fn__space"></span>
@@ -1838,17 +2388,27 @@ export class Toolbar {
         <span class="fn__space"></span>
         <span data-type="next" class="block__icon block__icon--show"><svg><use xlink:href="#iconRight"></use></svg></span>
     </div>
-    <div class="b3-list fn__flex-1 b3-list--background" style="position: relative"><img style="margin: 0 auto;display: block;width: 64px;height: 64px" src="/stage/loading-pure.svg"></div>
+    <div class="b3-list fn__flex-1 b3-list--background" style="position: relative"><div class="fn__flex" style="height:64px;align-items:center;justify-content:center"><span class="b3-loading" aria-hidden="true"></span></div></div>
 </div>
 <div class="toolbarResize" style="    cursor: col-resize;
     box-shadow: 2px 0 0 0 var(--b3-theme-surface) inset, 3px 0 0 0 var(--b3-border-color) inset;
     width: 5px;
     margin-left: -2px;"></div>
-<div style="width: 520px;${isMobile() || window.outerWidth < window.outerWidth / 2 + 520 ? "display:none;" : ""}overflow: auto;"></div>
+<div style="width: 520px;${window.outerWidth < window.outerWidth / 2 + 520 ? "display:none;" : ""}overflow: auto;"></div>
 </div>`;
         const listElement = this.subElement.querySelector(".b3-list");
         resizeSide(this.subElement.querySelector(".toolbarResize"), listElement.parentElement);
         const previewElement = this.subElement.firstElementChild.lastElementChild;
+        const previewObserver = new MutationObserver(() => {
+            if (this.subElement.classList.contains("fn__none") || !this.subElement.contains(previewElement)) {
+                closeSubElement(this);
+            }
+        });
+        previewObserver.observe(this.subElement, {attributes: true, attributeFilter: ["class"], childList: true});
+        this.subElementCloseCB = () => {
+            previewObserver.disconnect();
+            clearTemplatePreview(previewElement);
+        };
         let previewPath: string;
         listElement.addEventListener("mouseover", (event) => {
             const target = event.target as HTMLElement;
@@ -1884,7 +2444,9 @@ export class Toolbar {
             }
             if (event.key === "Enter") {
                 if (!isEmpty) {
-                    hintRenderTemplate(decodeURIComponent(this.subElement.querySelector(".b3-list-item--focus").getAttribute("data-value")), protyle, nodeElement);
+                    const path = decodeURIComponent(this.subElement.querySelector(".b3-list-item--focus").getAttribute("data-value"));
+                    hintRenderTemplate(path, protyle, nodeElement,
+                        takeTemplateHTTPConfirmation(previewElement, path, protyle.block.parentID));
                 } else {
                     focusByRange(this.range);
                 }
@@ -1900,16 +2462,11 @@ export class Toolbar {
                 k: inputElement.value,
             }, (response) => {
                 let searchHTML = "";
-                response.data.templates.forEach((item: { path: string, content: string }, index: number) => {
-                    searchHTML += `<div data-value="${item.path}" class="b3-list-item--hide-action b3-list-item${index === 0 ? " b3-list-item--focus" : ""}">
+                response.data.templates.forEach((item: { path: string, relativePath: string, content: string }, index: number) => {
+                    searchHTML += `<div data-value="${escapeAttr(escapeHtml(item.path))}" data-template-path="${escapeAttr(escapeHtml(item.relativePath))}" class="b3-list-item--hide-action b3-list-item${index === 0 ? " b3-list-item--focus" : ""}">
 <span class="b3-list-item__text">${item.content}</span>`;
-                    /// #if !BROWSER
-                    searchHTML += `<span data-type="open" class="b3-list-item__action b3-tooltips b3-tooltips__w" aria-label="${window.siyuan.languages.showInFolder}">
-    <svg><use xlink:href="#iconFolder"></use></svg>
-</span>`;
-                    /// #endif
-                    searchHTML += `<span data-type="remove" class="b3-list-item__action b3-tooltips b3-tooltips__w" aria-label="${window.siyuan.languages.remove}">
-    <svg><use xlink:href="#iconTrashcan"></use></svg>
+                    searchHTML += `<span data-type="manage" class="b3-list-item__action b3-tooltips b3-tooltips__w" aria-label="${window.siyuan.languages.templateManager}">
+    <svg><use xlink:href="#iconSettings"></use></svg>
 </span></div>`;
                 });
                 listElement.innerHTML = searchHTML || `<li class="b3-list--empty">${window.siyuan.languages.emptyContent}</li>`;
@@ -1950,34 +2507,10 @@ export class Toolbar {
                 return;
             }
             const iconElement = hasClosestByClassName(target, "b3-list-item__action");
-            /// #if !BROWSER
-            if (iconElement && iconElement.getAttribute("data-type") === "open") {
-                openBy(iconElement.parentElement.getAttribute("data-value"), "folder");
-                event.stopPropagation();
-                return;
-            }
-            /// #endif
-            if (iconElement && iconElement.getAttribute("data-type") === "remove") {
-                confirmDialog(window.siyuan.languages.remove, window.siyuan.languages.confirmDelete + "?", () => {
-                    fetchPost("/api/search/removeTemplate", {path: iconElement.parentElement.getAttribute("data-value")}, () => {
-                        if (iconElement.parentElement.parentElement.childElementCount === 1) {
-                            iconElement.parentElement.parentElement.innerHTML = `<li class="b3-list--empty">${window.siyuan.languages.emptyContent}</li>`;
-                            previewTemplate("", previewElement, protyle.block.parentID);
-                        } else {
-                            if (iconElement.parentElement.classList.contains("b3-list-item--focus")) {
-                                const sideElement = iconElement.parentElement.previousElementSibling || iconElement.parentElement.nextElementSibling;
-                                sideElement.classList.add("b3-list-item--focus");
-                                const currentPath = sideElement.getAttribute("data-value");
-                                if (previewPath === currentPath) {
-                                    return;
-                                }
-                                previewPath = currentPath;
-                                previewTemplate(previewPath, previewElement, protyle.block.parentID);
-                            }
-                            iconElement.parentElement.remove();
-                        }
-                    });
-                });
+            if (iconElement && iconElement.getAttribute("data-type") === "manage") {
+                const path = iconElement.parentElement.getAttribute("data-template-path");
+                this.subElement.classList.add("fn__none");
+                openTemplateManager(protyle.block.parentID, undefined, path);
                 event.stopPropagation();
                 return;
             }
@@ -1995,7 +2528,9 @@ export class Toolbar {
             }
             const listElement = hasClosestByClassName(target, "b3-list-item");
             if (listElement) {
-                hintRenderTemplate(decodeURIComponent(listElement.getAttribute("data-value")), protyle, nodeElement);
+                const path = decodeURIComponent(listElement.getAttribute("data-value"));
+                hintRenderTemplate(path, protyle, nodeElement,
+                    takeTemplateHTTPConfirmation(previewElement, path, protyle.block.parentID));
                 event.stopPropagation();
             }
         });
@@ -2004,6 +2539,91 @@ export class Toolbar {
         this.element.classList.add("fn__none");
         inputElement.select();
         genList();
+    }
+
+    private showMobileTemplateSheet(protyle: IProtyle, nodeElement: HTMLElement, range: Range) {
+        const {languages} = window.siyuan;
+        const sheet = openMobileEditorSheet(protyle, languages.template,
+            `<div class="b3-dialog__content editor-tool-sheet__content">
+    <div class="editor-tool-sheet__search">${mobileEditorSearchInput()}
+        <button type="button" class="block__icon block__icon--show" data-action="manage" aria-label="${escapeAttr(languages.templateManager)}"><svg><use xlink:href="#iconSettings"></use></svg></button>
+    </div>
+    <div class="b3-list b3-list--background editor-tool-sheet__list"></div>
+    <div class="editor-tool-sheet__preview" tabindex="0" role="region" aria-label="${escapeAttr(languages.templatePreview)}"></div>
+</div><div class="b3-dialog__action">
+    <button type="button" class="b3-button b3-button--cancel" data-action="cancel">${languages.cancel}</button>
+    <button type="button" class="b3-button b3-button--text" data-action="insert" disabled>${languages.confirm}</button>
+</div>`, {range, dispose: () => clearTemplatePreview(preview)});
+        if (!sheet) return;
+        const {element} = sheet.dialog;
+        const input = element.querySelector("input");
+        const list = element.querySelector<HTMLElement>(".editor-tool-sheet__list");
+        const preview = element.querySelector<HTMLElement>(".editor-tool-sheet__preview");
+        const insert = element.querySelector<HTMLButtonElement>('[data-action="insert"]');
+        const manage = element.querySelector<HTMLButtonElement>('[data-action="manage"]');
+        const parentID = protyle.block.parentID;
+        let selected: HTMLElement;
+        let searchID = 0;
+        const showPreview = (item: HTMLElement) => {
+            if (selected === item) return;
+            selected?.classList.remove("b3-list-item--focus");
+            selected?.removeAttribute("aria-current");
+            selected = item;
+            insert.disabled = !selected;
+            if (selected) {
+                selected.classList.add("b3-list-item--focus");
+                selected.setAttribute("aria-current", "true");
+                void previewTemplate(selected.dataset.value, preview, parentID);
+            } else {
+                clearTemplatePreview(preview);
+            }
+        };
+        const search = () => {
+            const requestID = ++searchID;
+            showPreview(undefined);
+            list.innerHTML = '<div class="ft__center"><span class="b3-loading" aria-hidden="true"></span></div>';
+            fetchPost("/api/search/searchTemplate", {k: input.value}, response => {
+                if (!sheet.isCurrent() || requestID !== searchID) return;
+                list.innerHTML = response.data.templates.map((item: {path: string; relativePath: string; content: string}) =>
+                    `<button type="button" class="b3-list-item" data-value="${escapeAttr(item.path)}" data-template-path="${escapeAttr(item.relativePath)}"><span class="b3-list-item__text">${item.content}</span></button>`
+                ).join("") || `<div class="b3-list--empty">${languages.emptyContent}</div>`;
+                showPreview(list.querySelector(".b3-list-item"));
+            });
+        };
+        const choose = () => {
+            if (!selected || !protyle.wysiwyg.element.contains(nodeElement)) return;
+            const path = selected.dataset.value;
+            sheet.choose(insertRange => {
+                this.range = insertRange;
+                hintRenderTemplate(path, protyle, nodeElement, takeTemplateHTTPConfirmation(preview, path, parentID));
+            });
+        };
+        input.addEventListener("input", (event: InputEvent) => {
+            if (!event.isComposing) search();
+        });
+        input.addEventListener("compositionend", search);
+        input.addEventListener("keydown", event => {
+            if (event.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter") {
+                event.preventDefault();
+                choose();
+            } else {
+                const item = upDownHint(list, event);
+                if (item) showPreview(item);
+            }
+        });
+        list.addEventListener("click", event => {
+            const item = (event.target as HTMLElement).closest<HTMLElement>("[data-value]");
+            if (item) showPreview(item);
+        });
+        insert.addEventListener("click", choose);
+        manage.addEventListener("click", () => {
+            const path = selected?.dataset.templatePath;
+            sheet.choose(() => openTemplateManager(parentID, undefined, path));
+        });
+        this.element.classList.add("fn__none");
+        sheet.dialog.focusWhenReady(() => input);
+        search();
     }
 
     public showWidget(protyle: IProtyle, nodeElement: HTMLElement, range: Range) {
@@ -2017,31 +2637,55 @@ export class Toolbar {
         this.range = range;
         hideElements(["hint"], protyle);
         window.siyuan.menus.menu.remove();
-        this.subElement.innerHTML = `<div class="fn__flex-column" style="max-height:50vh">
-    <input style="margin: 0 8px 4px 8px" class="b3-text-field"/>
-    <div class="b3-list fn__flex-1 b3-list--background" style="position: relative"><img style="margin: 0 auto;display: block;width: 64px;height:64px" src="/stage/loading-pure.svg"></div>
+        const mobile = isMobile();
+        const sheet = mobile && openMobileEditorSheet(protyle, window.siyuan.languages.widget,
+            `<div class="b3-dialog__content editor-tool-sheet__content">
+    ${mobileEditorSearchInput()}
+    <div class="b3-list b3-list--background editor-tool-sheet__list"></div>
+</div>${mobileEditorSheetActions()}`, {range});
+        if (mobile && !sheet) return;
+        const panel = sheet ? sheet.dialog.element : this.subElement;
+        if (!sheet) panel.innerHTML = `<div class="fn__flex-column" style="max-height:50vh">
+    <input spellcheck="false" style="margin: 0 8px 4px 8px" class="b3-text-field"/>
+    <div class="b3-list fn__flex-1 b3-list--background" style="position: relative"><div class="fn__flex" style="height:64px;align-items:center;justify-content:center"><span class="b3-loading" aria-hidden="true"></span></div></div>
 </div>`;
-        const listElement = this.subElement.lastElementChild.lastElementChild as HTMLElement;
-        const inputElement = this.subElement.querySelector("input");
+        const listElement = panel.querySelector<HTMLElement>(".b3-list");
+        const inputElement = panel.querySelector("input");
+        const selectWidget = (item: HTMLElement) => {
+            if (!item) return;
+            if (sheet) {
+                sheet.choose(insertRange => {
+                    this.range = insertRange;
+                    hintRenderWidget(item.dataset.content, protyle);
+                });
+            } else {
+                hintRenderWidget(item.dataset.content, protyle);
+            }
+        };
         inputElement.addEventListener("keydown", (event: KeyboardEvent) => {
+            if (sheet && event.key === "Escape") return;
             event.stopPropagation();
             if (event.isComposing) {
                 return;
             }
             upDownHint(listElement, event);
             if (event.key === "Enter") {
-                hintRenderWidget(this.subElement.querySelector(".b3-list-item--focus").getAttribute("data-content"), protyle);
-                this.subElement.classList.add("fn__none");
+                selectWidget(listElement.querySelector(".b3-list-item--focus"));
+                if (!sheet) this.subElement.classList.add("fn__none");
                 event.preventDefault();
             } else if (event.key === "Escape") {
                 this.subElement.classList.add("fn__none");
                 focusByRange(this.range);
             }
         });
+        let searchID = 0;
         const genList = (init = false) => {
+            const requestID = ++searchID;
+            if (sheet) listElement.innerHTML = '<div class="ft__center"><span class="b3-loading" aria-hidden="true"></span></div>';
             fetchPost("/api/search/searchWidget", {
                 k: inputElement.value,
             }, (response) => {
+                if (sheet && (!sheet.isCurrent() || requestID !== searchID)) return;
                 let searchHTML = "";
                 response.data.widgets.forEach((item: {
                     path: string,
@@ -2053,8 +2697,8 @@ export class Toolbar {
     <span class="b3-list-item__meta">${escapeHtml(item.content)}</span>
 </div>`;
                 });
-                listElement.innerHTML = searchHTML;
-                if (init) {
+                listElement.innerHTML = searchHTML || (sheet ? `<div class="b3-list--empty">${window.siyuan.languages.emptyContent}</div>` : "");
+                if (init && !sheet) {
                     /// #if !MOBILE
                     const rangePosition = getSelectionPosition(nodeElement, range);
                     setPosition(this.subElement, rangePosition.left, rangePosition.top + 18, this.LINE_HEIGHT);
@@ -2074,17 +2718,22 @@ export class Toolbar {
             }
             genList();
         });
-        this.subElement.lastElementChild.addEventListener("click", (event) => {
+        listElement.addEventListener("click", (event) => {
             const target = event.target as HTMLElement;
             const listElement = hasClosestByClassName(target, "b3-list-item");
             if (!listElement) {
                 return;
             }
-            hintRenderWidget(listElement.dataset.content, protyle);
+            selectWidget(listElement);
         });
+        this.element.classList.add("fn__none");
+        if (sheet) {
+            sheet.dialog.focusWhenReady(() => inputElement, {showKeyboard: true});
+            genList();
+            return;
+        }
         this.subElement.style.zIndex = (++window.siyuan.zIndex).toString();
         this.subElement.classList.remove("fn__none");
-        this.element.classList.add("fn__none");
         inputElement.select();
         genList(true);
     }
@@ -2102,29 +2751,48 @@ export class Toolbar {
         this.subElement.style.width = "auto";
         this.subElement.style.padding = "0 8px";
         let html = "";
-        const hasCopy = range.toString() !== "" || (range.cloneContents().childNodes[0] as HTMLElement)?.classList?.contains("emoji");
+        const hasCopy = stripSemanticMarkersFromRangeText(range).split(Constants.ZWSP).join("") !== "" ||
+            (range.cloneContents().childNodes[0] as HTMLElement)?.classList?.contains("emoji");
+        const avBlock = isAVCellBlockTypeEditor(protyle) && isEntryVisible(`${getMobileToolbarContextPath(hasCopy)}.block-type`) &&
+            getBlockTypeSelection(protyle, range);
+        if (avBlock) {
+            const icon = getIconByType(avBlock.type, avBlock.subtype);
+            html += `<button class="keyboard__action" data-action="block-type" aria-haspopup="menu" aria-label="${escapeAttr(window.siyuan.languages.turnInto)}"><svg><use xlink:href="#${escapeAttr(icon)}"></use></svg></button>`;
+        }
         if (hasCopy) {
-            html += '<button class="keyboard__action" data-action="copy"><svg><use xlink:href="#iconCopy"></use></svg></button>';
+            html += `<button class="keyboard__action" data-action="copy" aria-label="${window.siyuan.languages.copy}"><svg><use xlink:href="#iconCopy"></use></svg></button>`;
             if (!protyle.disabled) {
-                html += `<button class="keyboard__action" data-action="cut"><svg><use xlink:href="#iconCut"></use></svg></button>
-<button class="keyboard__action" data-action="delete"><svg><use xlink:href="#iconTrashcan"></use></svg></button>`;
+                html += `<button class="keyboard__action" data-action="cut" aria-label="${window.siyuan.languages.cut}"><svg><use xlink:href="#iconCut"></use></svg></button>
+<button class="keyboard__action" data-action="delete" aria-label="${window.siyuan.languages.delete}"><svg><use xlink:href="#iconTrashcan"></use></svg></button>`;
             }
         }
         if (!protyle.disabled) {
-            html += `<button class="keyboard__action" data-action="paste"><svg><use xlink:href="#iconPaste"></use></svg></button>
-<button class="keyboard__action" data-action="select"><svg><use xlink:href="#iconSelect"></use></svg></button>`;
+            html += `<button class="keyboard__action" data-action="paste" aria-label="${window.siyuan.languages.paste}"><svg><use xlink:href="#iconPaste"></use></svg></button>
+<button class="keyboard__action" data-action="select" aria-label="${window.siyuan.languages.select}"><svg><use xlink:href="#iconSelect"></use></svg></button>`;
         }
         if (pluginMenus.length > 0) {
             html += `<button class="keyboard__action" data-action="plugin" data-menu="true" aria-label="${window.siyuan.languages.plugin}"><svg><use xlink:href="#iconPlugin"></use></svg></button>`;
         }
         if (hasCopy || !protyle.disabled) {
-            html += '<button class="keyboard__action" data-action="more"><svg><use xlink:href="#iconMore"></use></svg></button>';
+            html += `<button class="keyboard__action" data-action="more" aria-label="${window.siyuan.languages.more}"><svg><use xlink:href="#iconMore"></use></svg></button>`;
         }
         this.subElement.innerHTML = `<div class="fn__flex">${html}</div>`;
         const setContentPosition = () => {
             const rangePosition = getSelectionPosition(nodeElement, range);
-            setPosition(this.subElement, rangePosition.left,
-                rangePosition.top - this.subElement.clientHeight - 8, this.LINE_HEIGHT);
+            const rangeRect = range.getBoundingClientRect();
+            const viewport = window.visualViewport;
+            // 顶部选区上方空间不足时向下展开，菜单切换也避让选中的文字。
+            const top = getSelectionElementY({
+                elementHeight: this.subElement.clientHeight,
+                rangeTop: rangePosition.top,
+                rangeBottom: rangeRect.bottom,
+                topBoundary: (viewport?.offsetTop || 0) + 8,
+                bottomBoundary: Math.min(window.innerHeight,
+                    viewport ? viewport.offsetTop + viewport.height : window.innerHeight) - 8,
+                gap: 8,
+                isBottom: false,
+            });
+            setPosition(this.subElement, rangePosition.left, top, this.LINE_HEIGHT);
         };
         this.subElement.lastElementChild.addEventListener("pointerdown", (event) => {
             if (hasClosestByClassName(event.target as HTMLElement, "keyboard__action")) {
@@ -2138,7 +2806,13 @@ export class Toolbar {
                 return;
             }
             const action = btnElemen.getAttribute("data-action");
-            if (action === "copy") {
+            if (action === "block-type" && avBlock) {
+                const selection = window.getSelection();
+                const current = selection?.rangeCount && getBlockTypeSelection(protyle, selection.getRangeAt(0));
+                if (current && current.block === avBlock.block) {
+                    openBlockTypeMenu(protyle, btnElemen, current);
+                }
+            } else if (action === "copy") {
                 focusByRange(getEditorRange(nodeElement));
                 document.execCommand("copy");
                 this.subElement.classList.add("fn__none");
@@ -2148,6 +2822,7 @@ export class Toolbar {
                 this.subElement.classList.add("fn__none");
             } else if (action === "delete") {
                 const currentRange = getEditorRange(nodeElement);
+                prepareInlineElementBoundaryMutation(currentRange);
                 currentRange.insertNode(document.createElement("wbr"));
                 const oldHTML = nodeElement.outerHTML;
                 currentRange.extractContents();
@@ -2157,23 +2832,26 @@ export class Toolbar {
                 this.subElement.classList.add("fn__none");
             } else if (action === "paste") {
                 focusByRange(getEditorRange(nodeElement));
-                if (document.queryCommandSupported("paste")) {
-                    document.execCommand("paste");
-                } else {
-                    try {
-                        const text = await readClipboard();
-                        paste(protyle, Object.assign(text, {target: nodeElement as HTMLElement}));
-                    } catch (e) {
-                        console.log(e);
-                    }
+                try {
+                    await pasteFromMenu(protyle, nodeElement as HTMLElement, event.isTrusted);
+                } catch (error) {
+                    console.log(error);
                 }
                 this.subElement.classList.add("fn__none");
             } else if (action === "select") {
-                selectAll(protyle, nodeElement, range);
-                this.subElement.classList.add("fn__none");
+                if (selectAll(protyle, nodeElement, range, !!protyle.gutter)) {
+                    this.showContent(protyle, range, nodeElement, pluginMenus);
+                } else {
+                    const selectedElement = protyle.wysiwyg.element.querySelector<HTMLElement>(".protyle-wysiwyg--select");
+                    if (selectedElement && protyle.gutter) {
+                        this.showMultiSelectMode(protyle, selectedElement);
+                    } else {
+                        this.subElement.classList.add("fn__none");
+                    }
+                }
             } else if (action === "copyPlainText") {
                 focusByRange(getEditorRange(nodeElement));
-                copyPlainText(getSelection().getRangeAt(0).toString());
+                copyPlainText(stripSemanticMarkersFromRangeText(getSelection().getRangeAt(0)));
                 this.subElement.classList.add("fn__none");
             } else if (action === "pasteAsPlainText") {
                 focusByRange(getEditorRange(nodeElement));
@@ -2187,16 +2865,21 @@ export class Toolbar {
                 this.subElement.lastElementChild.innerHTML = html;
                 setContentPosition();
             } else if (action === "plugin") {
-                window.siyuan.menus.menu.remove();
-                pluginMenus.forEach(item => window.siyuan.menus.menu.addItem({...item, index: undefined}));
-                const triggerRect = btnElemen.getBoundingClientRect();
-                const selectionRect = this.range.getBoundingClientRect();
-                window.siyuan.menus.menu.popup({
-                    x: triggerRect.left,
-                    y: selectionRect.bottom + 8,
-                    h: selectionRect.height + 8,
+                await toggleMenu({
+                    target: btnElemen,
+                    build: (_menu, session) => {
+                        pluginMenus.forEach(item => window.siyuan.menus.menu.addItem({...item, index: undefined}));
+                        const triggerRect = btnElemen.getBoundingClientRect();
+                        const selectionRect = this.range.getBoundingClientRect();
+                        session.show(() => window.siyuan.menus.menu.popup({
+                            x: triggerRect.left,
+                            y: selectionRect.bottom + 8,
+                            h: selectionRect.height + 8,
+                        }));
+                        this.subElement.classList.add("fn__none");
+
+                    },
                 });
-                this.subElement.classList.add("fn__none");
             } else if (action === "more") {
                 this.subElement.lastElementChild.innerHTML = `<button class="keyboard__action${hasCopy ? "" : " fn__none"}" data-action="copyPlainText"><span>${window.siyuan.languages.copyPlainText}</span></button>
 <div class="keyboard__split${hasCopy ? "" : " fn__none"}"></div>
@@ -2204,7 +2887,7 @@ export class Toolbar {
 <div class="keyboard__split${protyle.disabled ? " fn__none" : ""}"></div>
 <button class="keyboard__action${protyle.disabled ? " fn__none" : ""}" data-action="pasteEscaped"><span>${window.siyuan.languages.pasteEscaped}</span></button>
 <div class="keyboard__split${protyle.disabled ? " fn__none" : ""}"></div>
-<button class="keyboard__action" data-action="back"><svg><use xlink:href="#iconBack"></use></svg></button>`;
+<button class="keyboard__action" data-action="back" aria-label="${window.siyuan.languages.back}"><svg><use xlink:href="#iconBack"></use></svg></button>`;
                 setContentPosition();
             }
         });
@@ -2223,9 +2906,17 @@ export class Toolbar {
         return result;
     }
 
+    public closeMultiSelectMode() {
+        this.subElement.classList.add("fn__none");
+        this.subElement.replaceChildren();
+    }
+
     private genItem(protyle: IProtyle, menuItem: IMenuItem) {
         let menuItemObj;
         switch (menuItem.name) {
+            case "block-type":
+                menuItemObj = new BlockType(protyle, menuItem);
+                break;
             case "strong":
             case "em":
             case "s":
@@ -2253,6 +2944,10 @@ export class Toolbar {
                 break;
             case "text":
                 menuItemObj = new Font(protyle, menuItem);
+                break;
+            case "font-family":
+            case "font-size":
+                menuItemObj = new FontControl(protyle, menuItem);
                 break;
             case "format-painter":
                 menuItemObj = menuItem.click ? new ToolbarItem(protyle, menuItem) :
@@ -2300,13 +2995,15 @@ export class Toolbar {
     private updateLanguage(languageElements: HTMLElement[], protyle: IProtyle, selectedLang: string) {
         const currentLang = selectedLang === window.siyuan.languages.clear ? "" : selectedLang;
 
-        forEachPluginSubscriber("code-language-change", eventBus => {
-            eventBus.emit("code-language-change", {
-                language: currentLang,
-                languageElements,
-                protyle: protyle
+        if (areProtylePluginExtensionsEnabled(protyle)) {
+            forEachPluginSubscriber("code-language-change", eventBus => {
+                eventBus.emit("code-language-change", {
+                    language: currentLang,
+                    languageElements,
+                    protyle: protyle
+                });
             });
-        });
+        }
 
         if (!Constants.SIYUAN_RENDER_CODE_LANGUAGES.includes(currentLang)) {
             window.siyuan.storage[Constants.LOCAL_CODELANG] = currentLang;

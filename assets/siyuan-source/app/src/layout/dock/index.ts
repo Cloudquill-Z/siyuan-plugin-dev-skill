@@ -1,5 +1,6 @@
 import {setStorageVal, updateHotkeyTip} from "../../protyle/util/compatibility";
 import {Layout} from "../index";
+import {isAbove} from "../../util/zIndex";
 import {Wnd} from "../Wnd";
 import {Tab} from "../Tab";
 import {Files} from "./Files";
@@ -29,8 +30,17 @@ import {
 } from "./pluginDockState";
 import {getDockHotkey} from "./hotkey";
 import {resolveDockPanelVisibility} from "./panelVisibility";
+import {syncDockEntryOrders} from "../../config/entryVisibility/runtime";
+import {isWindow} from "../../util/functions";
+import {bindPanelTransitionGuard} from "../../util/panelTransition";
+import {isTouchHoverInput} from "../../util/hoverInput";
+import {getDockBarWidth, isDockBarPointerOver, setDockBarHover, setDockBarPointerOver,
+    syncDockBarVisibility} from "./barVisibility";
 
 const TYPES = ["file", "outline", "inbox", "bookmark", "tag", "graph", "globalGraph", "backlink", "agentChat"];
+const DEFAULT_DOCK_SIZE = 232;
+const WIDE_DOCK_SIZE = 320;
+const WIDE_DOCK_TYPES = ["graph", "globalGraph", "backlink", "inbox"];
 type TDockTabData = Config.IUILayoutDockTab & {entryId?: string};
 
 export class Dock {
@@ -46,6 +56,9 @@ export class Dock {
     private hideDockTimeout = 0;
     private panelVisible = true;
     private collapsedPanelSize = "";
+    private responsiveFloating = false;
+    private responsiveManualOverride = false;
+    private initializing = true;
 
     constructor(options: {
         app: App,
@@ -81,6 +94,11 @@ export class Dock {
         this.app = options.app;
         this.position = options.position;
         this.pin = options.data.pin;
+        // 浮动面板完成定位前保持隐藏，避免恢复内容时覆盖启动遮罩。
+        if (!this.pin) {
+            this.layout.element.style.opacity = "0";
+        }
+        bindPanelTransitionGuard(this.layout.element, () => this.isFloating());
         this.data = {};
         if (options.data.data[0]) {
             this.genButton(options.data.data[0], 0);
@@ -116,6 +134,8 @@ export class Dock {
         }
         if (this.position !== "Bottom") {
             this.elements[0].parentElement.addEventListener("mousedown", (event: MouseEvent) => {
+                // 按压图标栏即视为指针在栏上，收起面板时不隐藏停靠栏。
+                setDockBarPointerOver(this.elements[0].parentElement, true);
                 const item = hasClosestByClassName(event.target as HTMLElement, "dock__item");
                 if (!item || !item.getAttribute("data-type")) {
                     return;
@@ -241,14 +261,12 @@ export class Dock {
             this.showDockByHover();
         });
         this.layout.element.addEventListener("mouseleave", (event: MouseEvent & { toElement: HTMLElement }) => {
-            if (event.buttons !== 0 || this.pin || event.toElement?.classList.contains("b3-menu") ||
+            if (event.buttons !== 0 || !this.isFloating() || event.toElement?.classList.contains("b3-menu") ||
                 event.toElement?.classList.contains("tooltip")) {
                 return;
             }
-            if (this.position === "Left" && event.clientX < 43) {
-                return;
-            }
-            if (this.position === "Right" && event.clientX > window.innerWidth - 43) {
+            if (this.position !== "Bottom" && event.relatedTarget instanceof Node &&
+                this.elements[0].parentElement.contains(event.relatedTarget)) {
                 return;
             }
             if (this.position === "Bottom" && event.clientY > window.innerHeight - 73) {
@@ -262,6 +280,7 @@ export class Dock {
             const direction = this.position === "Bottom" ? "tb" : "lr";
             const x = event[direction === "lr" ? "clientX" : "clientY"];
             const currentSize = direction === "lr" ? this.layout.element.clientWidth : this.layout.element.clientHeight;
+            let responsiveResizePrepared = false;
             documentSelf.onmousemove = (moveEvent: MouseEvent) => {
                 moveEvent.preventDefault();
                 moveEvent.stopPropagation();
@@ -273,21 +292,13 @@ export class Dock {
                 } else {
                     currentNowSize = (currentSize + (x - moveEvent.clientY));
                 }
-                let minSize = 232;
-                Array.from(this.layout.element.querySelectorAll(".file-tree")).find((item) => {
-                    if (item.classList.contains("sy__backlink") || item.classList.contains("sy__graph")
-                        || item.classList.contains("sy__globalGraph") || item.classList.contains("sy__inbox")) {
-                        if (!item.classList.contains("fn__none") && !hasClosestByClassName(item, "fn__none")) {
-                            minSize = 320;
-                            return true;
-                        }
-                    }
-                });
-                if (currentNowSize < minSize && direction === "lr") {
+                currentNowSize = Math.max(direction === "lr" ? this.getResponsiveMinimumSize() : 64, currentNowSize);
+                if (currentNowSize === currentSize && !responsiveResizePrepared) {
                     return;
                 }
-                if (currentNowSize < 64 && direction === "tb") {
-                    return;
+                if (!responsiveResizePrepared) {
+                    this.prepareForManualResize();
+                    responsiveResizePrepared = true;
                 }
                 this.layout.element.style[direction === "lr" ? "width" : "height"] = currentNowSize + "px";
             };
@@ -299,7 +310,7 @@ export class Dock {
                 documentSelf.onselectstart = null;
                 documentSelf.onselect = null;
                 this.setSize();
-                [...this.elements[0].querySelectorAll(".dock__item--active"), ...this.elements[0].querySelectorAll(".dock__item--active")].forEach(item => {
+                [...this.elements[0].querySelectorAll(".dock__item--active"), ...this.elements[1].querySelectorAll(".dock__item--active")].forEach(item => {
                     const customModel = this.data[item.getAttribute("data-type") as TDock];
                     if (customModel && customModel instanceof Custom && customModel.resize) {
                         customModel.resize();
@@ -317,7 +328,91 @@ export class Dock {
                 this.hideDock(true);
                 this.layout.element.classList.add("layout--float");
                 this.resizeElement.classList.add("fn__none");
+                this.initializing = false;
             });   // 需等待所有 Dock 初始化完成后才有稳定布局，才可进行定位
+        } else {
+            this.initializing = false;
+        }
+    }
+
+    public isFloating() {
+        return !this.pin || this.responsiveFloating;
+    }
+
+    public isResponsiveFloating() {
+        return this.responsiveFloating;
+    }
+
+    public hasResponsiveManualOverride() {
+        return this.responsiveManualOverride;
+    }
+
+    public clearResponsiveManualOverride() {
+        this.responsiveManualOverride = false;
+    }
+
+    public setResponsiveFloating(value: boolean, preferredSize: number) {
+        const responsiveFloating = value && this.position !== "Bottom" && this.pin;
+        if (this.responsiveFloating === responsiveFloating) {
+            return false;
+        }
+        this.restoreResponsivePreferredSize(preferredSize);
+        this.responsiveFloating = responsiveFloating;
+        this.applyFloatingState(false, preferredSize);
+        return true;
+    }
+
+    public adjustResponsiveCenterLayout() {
+        adjustLayout(window.siyuan.layout.centerLayout);
+    }
+
+    public prepareForManualResize() {
+        if (this.position === "Bottom") {
+            return;
+        }
+        this.responsiveManualOverride = true;
+        this.restoreResponsivePreferredSize();
+    }
+
+    public getResponsivePreferredSize() {
+        const isBottom = this.position === "Bottom";
+        if (!isBottom) {
+            const responsiveWidth = parseInt(this.layout.element.getAttribute(Constants.ATTRIBUTE_DOCK_WIDTH));
+            if (responsiveWidth > 0) {
+                return responsiveWidth;
+            }
+        }
+        const dimension = isBottom ? "height" : "width";
+        const styleSize = parseInt(this.layout.element.style[dimension]);
+        if (styleSize > 0) {
+            return styleSize;
+        }
+        const clientSize = isBottom ? this.layout.element.clientHeight : this.layout.element.clientWidth;
+        return clientSize || this.getMaxSize();
+    }
+
+    public getResponsiveMinimumSize() {
+        if (this.position === "Bottom") {
+            return 64;
+        }
+        const widePanel = Array.from(this.layout.element.querySelectorAll(".file-tree")).find((item) => {
+            return (item.classList.contains("sy__backlink") || item.classList.contains("sy__graph") ||
+                item.classList.contains("sy__globalGraph") || item.classList.contains("sy__inbox")) &&
+                !item.classList.contains("fn__none") && !hasClosestByClassName(item, "fn__none");
+        });
+        return widePanel ? WIDE_DOCK_SIZE : DEFAULT_DOCK_SIZE;
+    }
+
+    private ensureMinimumWidth() {
+        if (this.position === "Bottom" || !this.isPanelVisible()) {
+            return;
+        }
+        const minimumWidth = this.getResponsiveMinimumSize();
+        // 使用未受响应式压缩的宽度，保留用户设置的更大宽度。
+        if (this.getResponsivePreferredSize() < minimumWidth) {
+            this.restoreResponsivePreferredSize(minimumWidth);
+            // 新面板需要更多空间时，允许响应式布局重新决定是否悬浮。
+            this.clearResponsiveManualOverride();
         }
     }
 
@@ -338,6 +433,7 @@ export class Dock {
             this.collapsedPanelSize = "";
             this.layout.element.classList.remove("fn__none");
             this.resizeElement.classList.add("fn__none");
+            syncDockBarVisibility();
             return false;
         }
 
@@ -353,7 +449,7 @@ export class Dock {
         }
         const hadPanelFocus = Boolean(this.layout.element.querySelector(".layout__tab--active") ||
             document.activeElement && this.layout.element.contains(document.activeElement));
-        if (this.pin) {
+        if (!this.isFloating()) {
             recordBeforeResizeTop();
         }
         if (!resolution.visible) {
@@ -363,7 +459,10 @@ export class Dock {
         }
         this.panelVisible = resolution.storedVisible;
         this.layout.element.classList.toggle("fn__none", !resolution.visible);
-        if (resolution.visible && this.pin) {
+        if (resolution.visible) {
+            this.ensureMinimumWidth();
+        }
+        if (resolution.visible && !this.isFloating()) {
             adjustLayout();
             this.resizeElement.classList.remove("fn__none");
         } else {
@@ -371,6 +470,9 @@ export class Dock {
         }
         if (!resolution.visible) {
             this.clearDockHoverTimeout();
+            if (this.position === "Left" || this.position === "Right") {
+                setDockBarHover(this.elements[0].parentElement, false);
+            }
             window.clearTimeout(this.hideResizeTimeout);
             if (document.activeElement && this.layout.element.contains(document.activeElement)) {
                 (document.activeElement as HTMLElement).blur();
@@ -389,35 +491,76 @@ export class Dock {
                 }
             }
         }
+        syncDockBarVisibility();
         resizeTabs(false);
         setTabPosition(true);
+        if (resolution.visible) {
+            this.showDockAfterResponsiveLayout();
+        }
         return this.isPanelVisible();
     }
 
+    private showDockAfterResponsiveLayout() {
+        // 响应式布局完成后展示主动打开的浮动面板。
+        requestAnimationFrame(() => this.showDock());
+    }
+
     public togglePin() {
+        if (this.responsiveFloating) {
+            this.responsiveFloating = false;
+            this.responsiveManualOverride = true;
+        } else {
+            this.pin = !this.pin;
+            this.responsiveManualOverride = this.pin;
+        }
+        this.restoreResponsivePreferredSize();
+        this.applyFloatingState(true);
+    }
+
+    private applyFloatingState(isSaveLayout: boolean, preferredSize?: number) {
         this.clearDockHoverTimeout();
-        this.pin = !this.pin;
-        const hasActive = this.elements[0].querySelector(".dock__item--active") ||
-            this.elements[1].querySelector(".dock__item--active");
-        this.resetDockPosition(hasActive ? true : false);
+        window.clearTimeout(this.hideResizeTimeout);
+        const hasActive = this.hasActive();
+        this.resetDockPosition(hasActive, preferredSize);
         this.layout.element.style.opacity = "";
-        if (!this.pin) {
+        if (this.isFloating()) {
             this.resizeElement.classList.add("fn__none");
-            this.hideDock(true);
+            this.hideDock(true, preferredSize);
         } else {
             this.layout.element.style.transform = "";
+            this.layout.element.removeAttribute("data-temp");
             this.layout.element.style.zIndex = "";
             if (hasActive && this.panelVisible) {
                 this.resizeElement.classList.remove("fn__none");
             }
         }
-        this.layout.element.classList.toggle("layout--float");
-        resizeTabs();
+        this.layout.element.classList.toggle("layout--float", this.isFloating());
+        if (this.isFloating() && this.layout.element.querySelector(".fullscreen")) {
+            this.showDock(true);
+        }
+        if (!hasActive && !this.isFloating()) {
+            this.layout.element.style[this.position === "Bottom" ? "height" : "width"] = "0px";
+        }
+        syncDockBarVisibility();
+        resizeTabs(isSaveLayout);
         setTabPosition(true);
     }
 
-    private resetDockPosition(show: boolean) {
-        const size = this.getCurrentSize();
+    private restoreResponsivePreferredSize(preferredSize?: number) {
+        if (this.position === "Bottom") {
+            return;
+        }
+        const responsiveWidth = typeof preferredSize === "number" && preferredSize > 0 ? preferredSize :
+            parseInt(this.layout.element.getAttribute(Constants.ATTRIBUTE_DOCK_WIDTH));
+        this.layout.element.style.maxWidth = "";
+        this.layout.element.removeAttribute(Constants.ATTRIBUTE_DOCK_WIDTH);
+        if (responsiveWidth > 0) {
+            this.layout.element.style.width = responsiveWidth + "px";
+        }
+    }
+
+    private resetDockPosition(show: boolean, preferredSize?: number) {
+        const size = typeof preferredSize === "number" && preferredSize > 0 ? preferredSize : this.getCurrentSize();
         if (this.position === "Left") {
             this.layout.element.setAttribute("style", `${show ? "margin-right: var(--b3-layout-space);" : ""}width:${size}px;opacity:${show ? 1 : 0};min-height:8px;`);
         } else if (this.position === "Right") {
@@ -430,19 +573,32 @@ export class Dock {
     public showDockByHover() {
         window.clearTimeout(this.hideDockTimeout);
         this.hideDockTimeout = 0;
-        if (!this.panelVisible || this.showDockTimeout || this.pin || this.layout.element.style.opacity === "1") {
+        const canRevealBar = (this.position === "Left" || this.position === "Right") &&
+            window.siyuan.config.appearance?.showFloatingDockBar !== false && window.siyuan.config.uiLayout.hideDock;
+        const needsBar = canRevealBar && (!this.elements[0].parentElement.classList.contains("dock--float") ||
+            this.elements[0].parentElement.classList.contains("dock--closing"));
+        if (isTouchHoverInput() || this.showDockTimeout || !this.isFloating() ||
+            !needsBar && (!this.panelVisible || this.layout.element.style.opacity === "1" || canRevealBar && !this.hasActive())) {
             return;
         }
         this.showDockTimeout = window.setTimeout(() => {
             this.showDockTimeout = 0;
             this.showDock();
+            if (canRevealBar && window.siyuan.config.appearance?.showFloatingDockBar !== false &&
+                window.siyuan.config.uiLayout.hideDock && this.isFloating()) {
+                this.layout.element.style.zIndex = (++window.siyuan.zIndex).toString();
+                setDockBarHover(this.elements[0].parentElement, true);
+            }
         }, Constants.TIMEOUT_DOCK_TOGGLE);
     }
 
     public hideDockByHover() {
         window.clearTimeout(this.showDockTimeout);
         this.showDockTimeout = 0;
-        if (!this.panelVisible || this.hideDockTimeout || this.pin || this.layout.element.style.opacity === "0") {
+        const barVisible = (this.position === "Left" || this.position === "Right") &&
+            this.elements[0].parentElement.classList.contains("dock--float");
+        if (isTouchHoverInput() || this.hideDockTimeout || !this.isFloating() ||
+            !barVisible && (!this.panelVisible || this.layout.element.style.opacity === "0")) {
             return;
         }
         this.hideDockTimeout = window.setTimeout(() => {
@@ -459,8 +615,10 @@ export class Dock {
     }
 
     public showDock(reset = false) {
-        this.clearDockHoverTimeout();
-        if (!this.panelVisible || (!reset && (this.pin || this.layout.element.style.opacity === "1")) ||
+        if (!reset) {
+            this.clearDockHoverTimeout();
+        }
+        if (this.initializing || !this.panelVisible || (!reset && (!this.isFloating() || this.layout.element.style.opacity === "1")) ||
             (!this.elements[0].querySelector(".dock__item--active") && !this.elements[1].querySelector(".dock__item--active"))
         ) {
             return;
@@ -485,24 +643,55 @@ export class Dock {
             return;
         }
 
+        const barElement = this.elements[0].parentElement;
+        // 停靠栏已浮出且未在收起时，面板直接从停靠栏右缘展开，避免从窗口外滑入扫过停靠栏造成回缩。
+        const showFromBarEdge = !reset && this.position !== "Bottom" &&
+            barElement.classList.contains("dock--float") && !barElement.classList.contains("dock--closing") &&
+            Number(getComputedStyle(this.layout.element).opacity) < .01;
         if (!reset) {
+            if (showFromBarEdge) {
+                this.layout.element.style.transition = "none";
+                this.layout.element.style.transform = `translateX(${
+                    (this.position === "Left" ? 1 : -1) * getDockBarWidth(barElement)}px)`;
+                void this.layout.element.offsetWidth;
+                this.layout.element.style.transition = "";
+            }
             this.layout.element.style.opacity = "1";
         }
         this.layout.element.style.zIndex = (++window.siyuan.zIndex).toString();
+        syncDockBarVisibility();
         if (this.position === "Left") {
-            this.layout.element.style.transform = `translateX(${this.elements[0].clientWidth}px)`;
+            this.layout.element.style.transform = `translateX(${getDockBarWidth(this.elements[0].parentElement)}px)`;
         } else if (this.position === "Right") {
-            this.layout.element.style.transform = `translateX(-${this.elements[0].clientWidth}px)`;
+            this.layout.element.style.transform = `translateX(-${getDockBarWidth(this.elements[0].parentElement)}px)`;
         } else if (this.position === "Bottom") {
             this.layout.element.style.transform = `translateY(-${document.getElementById("status").offsetHeight}px)`;
-            this.layout.element.style.left = this.elements[0].clientWidth + "px";
-            this.layout.element.style.right = this.elements[1].clientWidth + "px";
+            this.layout.element.style.left = (window.siyuan.config.uiLayout.hideDock ? 0 : this.elements[0].clientWidth) + "px";
+            this.layout.element.style.right = (window.siyuan.config.uiLayout.hideDock ? 0 : this.elements[1].clientWidth) + "px";
+        }
+        // 全屏面板以窗口定位，浮动位移保留到退出全屏时恢复。
+        const fullscreenElement = this.layout.element.querySelector(".fullscreen");
+        if (fullscreenElement && fullscreenElement.clientHeight > 0) {
+            this.layout.element.setAttribute("data-temp", this.layout.element.style.transform);
+            this.layout.element.style.transform = "none";
+            // 窗口控制按钮保持在全屏浮动面板上方。
+            if (!document.body.classList.contains("body--mac") && !isWindow()) {
+                const zIndex = (++window.siyuan.zIndex).toString();
+                document.querySelectorAll<HTMLElement>("#windowControls, #windowControlsLeft").forEach(item => {
+                    item.style.zIndex = zIndex;
+                });
+            }
         }
     }
 
-    public hideDock(reset = false) {
+    public hideDock(reset = false, preferredSize?: number) {
         this.clearDockHoverTimeout();
-        if (!reset && (this.layout.element.style.opacity === "0" || this.pin)) {
+        // 原生拖拽会触发指针离开事件，拖拽来源所在面板需保持可见以完成放置。
+        if (!reset && this.layout.element.querySelector(".sy__file--disablehover, .tag-tree--dragging")) {
+            return;
+        }
+        const barVisible = this.position !== "Bottom" && this.elements[0].parentElement.classList.contains("dock--float");
+        if (!reset && (this.layout.element.style.opacity === "0" && !barVisible || !this.isFloating())) {
             return;
         }
         // 关系图全屏不应该退出 & https://github.com/siyuan-note/siyuan/issues/11775
@@ -519,18 +708,19 @@ export class Dock {
         const dialogElement = document.querySelector(".b3-dialog") as HTMLElement;
         const blockElement = document.querySelector(".block__popover") as HTMLElement;
         const menuElement = document.querySelector("#commonMenu:not(.fn__none)") as HTMLElement;
-        if (!reset && ((dialogElement && dialogElement.style.zIndex > this.layout.element.style.zIndex) ||  // 文档树上修改 emoji 时
-            (blockElement && blockElement.style.zIndex > this.layout.element.style.zIndex) ||  // 文档树上弹出悬浮层
-            (menuElement && menuElement.style.zIndex > this.layout.element.style.zIndex))  // 面板上弹出菜单时
+        if (!reset && ((dialogElement && isAbove(dialogElement, this.layout.element)) ||  // 文档树上修改 emoji 时
+            (blockElement && isAbove(blockElement, this.layout.element)) ||  // 文档树上弹出悬浮层
+            (menuElement && isAbove(menuElement, this.layout.element)))  // 面板上弹出菜单时
         ) {
             return;
         }
+        const size = typeof preferredSize === "number" && preferredSize > 0 ? preferredSize : this.getCurrentSize();
         if (this.position === "Left") {
-            this.layout.element.style.transform = `translateX(-${this.getCurrentSize() + 8}px)`;
+            this.layout.element.style.transform = `translateX(-${size + 8}px)`;
         } else if (this.position === "Right") {
-            this.layout.element.style.transform = `translateX(${this.getCurrentSize() + 8}px)`;
+            this.layout.element.style.transform = `translateX(${size + 8}px)`;
         } else if (this.position === "Bottom") {
-            this.layout.element.style.transform = `translateY(${this.getCurrentSize() + 8}px)`;
+            this.layout.element.style.transform = `translateY(${size + 8}px)`;
         }
         if (reset) {
             return;
@@ -539,6 +729,13 @@ export class Dock {
         this.elements[0].querySelector(".dock__item--activefocus")?.classList.remove("dock__item--activefocus");
         this.elements[1].querySelector(".dock__item--activefocus")?.classList.remove("dock__item--activefocus");
         this.layout.element.querySelector(".layout__tab--active")?.classList.remove("layout__tab--active");
+        if (this.position === "Left" || this.position === "Right") {
+            const barElement = this.elements[0].parentElement;
+            // 指针仍停在图标栏上时保留临时显示，否则随面板一起滑出。
+            setDockBarHover(barElement, isDockBarPointerOver(barElement));
+        } else {
+            syncDockBarVisibility();
+        }
     }
 
     public toggleModel(type: TDock | string, show = false, close = false, removeDock = false, isSaveLayout = true,
@@ -567,7 +764,7 @@ export class Dock {
                 return;
             }
         }
-        if (this.pin && !restoredPanel) {
+        if (!this.isFloating() && !restoredPanel) {
             recordBeforeResizeTop();
         }
         if (show && target.classList.contains("dock__item--active")) {
@@ -616,10 +813,12 @@ export class Dock {
                 clearTimeout(this.hideResizeTimeout);
                 this.hideDock();
             }
-            if ((type === "graph" || type === "globalGraph")) {
+            if (type === "graph" || type === "globalGraph" || type === "agentChat") {
                 if (this.layout.element.querySelector(".fullscreen")) {
                     document.getElementById("drag")?.classList.remove("fn__hidden");
                 }
+            }
+            if (type === "graph" || type === "globalGraph") {
                 const graph = this.data[type] as Graph;
                 graph.destroy();
             }
@@ -741,6 +940,7 @@ export class Dock {
                                     element: tab.panelElement,
                                     close: () => this.toggleModel("agentChat", false, true),
                                     focus: () => setPanelFocus(tab.panelElement),
+                                    reveal: () => this.toggleModel("agentChat", true, false),
                                 }));
                             }
                         });
@@ -794,13 +994,13 @@ export class Dock {
                 }
                 this.layout.element.style.marginTop = "var(--b3-layout-space)";
             }
-            if ((type === "graph" || type === "globalGraph") && this.layout.element.querySelector(".fullscreen")) {
+            if ((type === "graph" || type === "globalGraph" || type === "agentChat") && this.layout.element.querySelector(".fullscreen")) {
                 document.getElementById("drag")?.classList.add("fn__hidden");
             }
-            if (this.pin) {
+            if (!this.isFloating()) {
                 this.layout.element.style.opacity = "";
                 this.hideResizeTimeout = window.setTimeout(() => {
-                    if (this.panelVisible && this.hasActive()) {
+                    if (this.panelVisible && this.hasActive() && !this.isFloating()) {
                         this.resizeElement.classList.remove("fn__none");
                         adjustLayout();
                     }
@@ -869,14 +1069,19 @@ export class Dock {
             anotherWnd.element.style.height = "";
             anotherWnd.element.style.width = "";
         }
+        this.ensureMinimumWidth();
+        syncDockBarVisibility();
         resizeTabs(isSaveLayout);
+        if (target.classList.contains("dock__item--active") && !removeDock && this.panelVisible) {
+            this.showDockAfterResponsiveLayout();
+        }
         if (target.classList.contains("dock__item--active") && !removeDock && (type === "graph" || type === "globalGraph")) {
             const graph = this.data[type] as Graph;
             graph.onGraph();
         }
 
         // 等待 dock 面板动画结束
-        if (this.pin) {
+        if (!this.isFloating()) {
             let rafId: number;
             const updateTabPos = () => {
                 setTabPosition(true);
@@ -899,7 +1104,9 @@ export class Dock {
         }
     }
 
-    public add(index: number, sourceElement: Element, previousType?: string) {
+    public add(index: number, sourceElement: Element, previousType?: string, options: {
+        syncEntryOrders?: boolean,
+    } = {}) {
         const type = sourceElement.getAttribute("data-type") as TDock;
         const sourceDock = getDockByType(type);
         // 仅在左右轴与下轴之间跨轴移动时清除尺寸：左右侧之间或下侧内部移动，原有尺寸维度仍然有效
@@ -930,7 +1137,13 @@ export class Dock {
         sourceElement.setAttribute("data-index", index.toString());
         sourceElement.setAttribute("data-position", this.getTooltipPosition(index));
         if (previousType) {
-            this.elements[index].parentElement.querySelector(`[data-type="${previousType}"]`).after(sourceElement);
+            const previousElement = Array.from(this.elements[index].children)
+                .find((item) => item.getAttribute("data-type") === previousType);
+            if (previousElement) {
+                previousElement.after(sourceElement);
+            } else {
+                this.elements[index].insertAdjacentElement("afterbegin", sourceElement);
+            }
         } else {
             this.elements[index].insertAdjacentElement("afterbegin", sourceElement);
         }
@@ -962,10 +1175,14 @@ export class Dock {
         adjustDockPadding();
         this.adjustSplit();
         sourceDock.adjustSplit();
+        if (options.syncEntryOrders !== false) {
+            syncDockEntryOrders();
+        }
     }
 
     public remove(key: TDock | string) {
-        this.toggleModel(key, false, true, true);
+        // 移除插件停靠栏时保留用户的打开状态，供重新启用时恢复。
+        this.toggleModel(key, false, true, true, false);
         this.elements[0].parentElement.querySelector(`[data-type="${key}"]`).remove();
         const custom = this.data[key] as Custom;
         if (custom.parent) {
@@ -985,13 +1202,15 @@ export class Dock {
         }
         const activesElement = [...this.elements[0].querySelectorAll(".dock__item--active"),
             ...this.elements[1].querySelectorAll(".dock__item--active")];
+        const preferredWidth = this.layout.element.style.maxWidth ?
+            this.getResponsivePreferredSize() : this.layout.element.clientWidth;
         activesElement.forEach((item) => {
             if (this.position === "Left" || this.position === "Right") {
                 if (item.getAttribute("data-index") === "1" && activesElement.length > 1) {
                     const dockElement = (this.data[item.getAttribute("data-type") as TDock] as Model).parent.parent.element;
                     item.setAttribute("data-height", dockElement.style.height ? dockElement.clientHeight.toString() : "");
                 }
-                item.setAttribute("data-width", this.layout.element.clientWidth.toString());
+                item.setAttribute("data-width", preferredWidth.toString());
             } else {
                 if (item.getAttribute("data-index") === "1" && activesElement.length > 1) {
                     const dockElement = (this.data[item.getAttribute("data-type") as TDock] as Model).parent.parent.element;
@@ -1013,9 +1232,10 @@ export class Dock {
         [...this.elements[0].querySelectorAll(".dock__item--active"), ...this.elements[1].querySelectorAll(".dock__item--active")].forEach((item) => {
             let size;
             if (this.position === "Left" || this.position === "Right") {
-                size = parseInt(item.getAttribute("data-width")) || (["graph", "globalGraph", "backlink"].includes(item.getAttribute("data-type")) ? 320 : 232);
+                size = parseInt(item.getAttribute("data-width")) ||
+                    (WIDE_DOCK_TYPES.includes(item.getAttribute("data-type")) ? WIDE_DOCK_SIZE : DEFAULT_DOCK_SIZE);
             } else {
-                size = parseInt(item.getAttribute("data-height")) || 232;
+                size = parseInt(item.getAttribute("data-height")) || DEFAULT_DOCK_SIZE;
             }
             if (size > max) {
                 max = size;
@@ -1024,7 +1244,7 @@ export class Dock {
         return max;
     }
 
-    private hasActive() {
+    public hasActive() {
         return Boolean(this.elements[0].querySelector(".dock__item--active") ||
             this.elements[1].querySelector(".dock__item--active"));
     }
