@@ -3,7 +3,7 @@
 SiYuan releases frequently (often every 1–3 weeks). This skill stays accurate in **two complementary ways**:
 
 1. **Unattended scheduled auto-update (`scripts/auto-update.py`)**: keeps `assets/siyuan-source/`, `baseline.json`, deterministic [api-inventory.generated.md](api-inventory.generated.md), [upstream-delta.generated.md](upstream-delta.generated.md), and baseline banners updated automatically with **zero LLM tokens** when nothing changed, and only flags an optional LLM prose-polish pass when real API/rule changes land.
-2. **Silent on-demand freshness check (`scripts/check-freshness.py`)**: whenever an agent uses this skill for plugin work, it checks freshness silently without asking the user, and pulls live upstream evidence via `scripts/fetch-upstream.py` if a new release landed before the next scheduled sync.
+2. **On-demand freshness check (`scripts/check-freshness.py`, optional)**: normal plugin work uses the daily auto-synced local snapshot and references directly with no pre-use network check; run it only when a target project's `minAppVersion` exceeds the local baseline or the user explicitly asks to check the latest release right now.
 
 ## Source-Of-Truth Priority
 
@@ -56,9 +56,9 @@ python3 scripts/auto-update.py --mark-reviewed --push
 - **Optional LLM prose review (only on exit code `11`)**:
   - Read `references/upstream-delta.generated.md` and update only the affected prose rules/tables in `SKILL.md` / `references/*.md` (e.g. new `minAppVersion` entries, breaking renames, new bazaar policies), then run `python3 scripts/auto-update.py --mark-reviewed --push`.
 
-## Mode B: Silent Interactive Freshness Check (`scripts/check-freshness.py`)
+## Mode B: Optional On-Demand Freshness Check (`scripts/check-freshness.py`)
 
-When an agent starts a SiYuan plugin task, run silently without asking the user:
+Skip this for normal plugin tasks (daily auto-update keeps the baseline current). Run it only when the target project's `minAppVersion` is newer than local `baseline.json` or the user asks to verify the latest release immediately:
 
 ```bash
 python3 scripts/check-freshness.py --project /path/to/plugin-repo

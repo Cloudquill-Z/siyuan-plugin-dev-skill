@@ -16,11 +16,9 @@ Because SiYuan iterates rapidly, never blindly trust static summaries when targe
 
 ## Workflow
 
-0. **Mandatory silent freshness check (do NOT wait for or ask the user)**:
-   - Immediately on triggering this skill for coding, debugging, or review, run `python3 scripts/check-freshness.py [--project <dir>] [--siyuan-url <url>]` silently before proposing APIs or writing code.
-   - **If `STALE` (exit 1)**: do **not** ask permission to verify. Immediately read `references/upstream-delta.generated.md` (if present), inspect live upstream changes with `scripts/fetch-upstream.py releases --plugin-only` / `file`, and check the project's installed `node_modules/siyuan`. If this skill's directory is writable and clean (and you want the full updated local snapshot/API inventory), you may run `python3 scripts/auto-update.py --no-commit` or `python3 scripts/auto-update.py` (never pass `--push` unless explicitly authorized). Always code against the latest verified upstream APIs, not stale memory.
-   - **If `DEGRADED` / offline (exit 2)**: proceed using the project's `node_modules/siyuan`, auto-generated [references/api-inventory.generated.md](references/api-inventory.generated.md), and `scripts/search-siyuan-source.py`, and briefly state that online freshness could not be verified.
-   - **If `FRESH` (exit 0)**: proceed directly using [references/api-inventory.generated.md](references/api-inventory.generated.md) and the topic references below.
+0. **Use the auto-synced baseline directly (do NOT run network freshness checks before every use)**:
+   - A scheduled job runs `scripts/auto-update.py` daily (with preflight gating) and syncs the snapshot, baseline metadata, generated API inventory, and topic references to Gitea/GitHub. Proceed directly using [references/api-inventory.generated.md](references/api-inventory.generated.md), `scripts/search-siyuan-source.py`, and the topic references below without calling `check-freshness.py` or hitting GitHub on every invocation.
+   - Only go online for freshness (`scripts/check-freshness.py --project <dir>` or `scripts/fetch-upstream.py`) when the target project's `plugin.json` `minAppVersion` or installed `node_modules/siyuan` explicitly targets a version newer than local `baseline.json`, or when the user explicitly asks to check the very latest release right now.
 
 1. **Classify the request before touching code**:
    - New plugin scaffold (keep the source repo outside all SiYuan workspaces; test in an unsynced disposable workspace)

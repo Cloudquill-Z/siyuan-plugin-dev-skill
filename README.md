@@ -55,7 +55,7 @@ python3 scripts/auto-update.py                           # auto-sync snapshot + 
 python3 scripts/auto-update.py --push                    # same + push to both `origin` (Gitea) and `github` independently
 python3 scripts/auto-update.py --mark-reviewed --push    # after optional LLM prose review on exit 11
 
-# 1. Interactive freshness check (run silently by agents before coding)
+# 1. Optional freshness check (only when minAppVersion exceeds baseline or user asks)
 python3 scripts/check-freshness.py --project /path/to/my-plugin
 python3 scripts/check-freshness.py --siyuan-url http://127.0.0.1:6806
 python3 scripts/check-freshness.py --offline
