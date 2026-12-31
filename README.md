@@ -10,11 +10,11 @@ Machine-readable baseline metadata is stored in [`baseline.json`](baseline.json)
 | Component | Baseline | Date |
 | --- | --- | --- |
 | `siyuan-note/siyuan` | **v3.9.1** (`44355b2`) | 2026-12-24 |
-| `siyuan-note/petal` (`siyuan` npm) | **v1.3.1** (`1.3.1`, `984b1b3`) | 2026-12-25 |
+| `siyuan-note/petal` (`siyuan` npm) | **v1.3.1** (`1.3.1`, `984b1b3`) | 2026-12-31 |
 | `siyuan-note/plugin-sample` | **v0.5.2** + `main` (`6b9b46d`, incl. `AGENTS.md`) | 2026-12-20 |
 | `siyuan-note/plugin-sample-vite-svelte` | **v0.5.0** + `main` (`1f5f90a`, incl. `AGENTS.md`) | 2026-12-21 |
-| `siyuan-note/bazaar` (`README.md`) | `5fcd875` | 2026-12-23 |
-| `@frostime/siyuan-plugin-kits` | **1.8.0** | 2026-12-25 |
+| `siyuan-note/bazaar` (`README.md`) | `8f5713a` | 2026-12-30 |
+| `@frostime/siyuan-plugin-kits` | **1.8.0** | 2026-12-31 |
 <!-- AUTO-BASELINE:END -->
 
 ## What It Covers

@@ -6,11 +6,11 @@ This file is deterministically extracted from the synced official SiYuan source 
 
 ## Synced Baseline
 
-- **Synced at**: `2026-12-25`
+- **Synced at**: `2026-12-31`
 - **SiYuan**: `v3.9.1` (`44355b2`, published `2026-12-24`)
 - **Petal (`siyuan` npm SDK)**: `v1.3.1` / npm `1.3.1` (`984b1b3`)
 - **Official `plugin-sample`**: release `v0.5.2` / `main` `6b9b46d` (sample `minAppVersion`: `3.8.5`, Node `>=24.0.0`, `pnpm@11.4.0`)
-- **Bazaar rules (`README.md`)**: `5fcd875` (`2026-12-23`)
+- **Bazaar rules (`README.md`)**: `8f5713a` (`2026-12-30`)
 - **`@frostime/siyuan-plugin-kits`**: npm `1.8.0`
 
 ## Frontend `siyuan` Module Exports (`app/src/plugin/API.ts`, 50 items)

@@ -10,7 +10,7 @@ description: Use when creating, modifying, debugging, packaging, or publishing S
 Build SiYuan Note plugins against the platform's real constraints instead of inventing a generic web-app workflow. Treat the official frontend `Plugin` API, kernel-side `kernel.js` runtime, official `siyuan` (`petal`) declarations, official samples, and manifest/package requirements as the baseline; use community guides and `@frostime/siyuan-plugin-kits` only as accelerators.
 
 <!-- AUTO-BASELINE:START -->
-Baseline metadata lives in [baseline.json](baseline.json) (currently SiYuan **v3.9.1**, `siyuan` SDK **1.3.1**, `plugin-sample` **v0.5.2**/`6b9b46d`, `bazaar` rules `5fcd875`, synced **2026-12-25**).
+Baseline metadata lives in [baseline.json](baseline.json) (currently SiYuan **v3.9.1**, `siyuan` SDK **1.3.1**, `plugin-sample` **v0.5.2**/`6b9b46d`, `bazaar` rules `8f5713a`, synced **2026-12-31**).
 <!-- AUTO-BASELINE:END -->
 Because SiYuan iterates rapidly, never blindly trust static summaries when targeting a newer SiYuan version or touching fast-moving APIs.
 
