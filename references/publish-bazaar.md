@@ -1,6 +1,6 @@
 # Publish And Bazaar
 
-Use this file when preparing a GitHub Release, submitting a plugin to the SiYuan community bazaar (`siyuan-note/bazaar`), transferring maintainers, or deprecating a package. Rules verified against `siyuan-note/bazaar` (2026-12-25).
+Use this file when preparing a GitHub Release, submitting a plugin to the SiYuan community bazaar (`siyuan-note/bazaar`), transferring maintainers, or deprecating a package. Rules verified against `siyuan-note/bazaar` README `8f5713a` (2026-12-30).
 
 ## GitHub Release Flow
 
@@ -18,20 +18,16 @@ Do not describe a plugin as published if `package.zip` only exists locally.
   1. Fork `siyuan-note/bazaar` (sync with `main` if already forked).
   2. Edit `plugins.txt` in the repo root (other types use `themes.txt`, `icons.txt`, `templates.txt`, `widgets.txt`). Add one `owner/repo` line:
      - Exactly one `owner/repo` per line, no commas, no blank lines, no duplicates.
-     - Entries are sorted by `owner/repo` (keep your packages together; the `Reorder Lists` workflow re-sorts after merge).
-  3. **One operation per PR**: a PR may only do ONE of:
-     - add exactly 1 new package;
-     - change maintainer for 1 package (delete old `owner/repo` + add new `owner/repo`, same type & repo name);
-     - delist one or more packages only.
-     Never mix additions/changes with unrelated delistings.
+     - Insert the line in alphabetical order by `owner/repo`, keeping each author's packages together; the exact position does not affect the check.
+  3. **One operation per PR**: each PR may add one package, change the maintainer of one package (replace `owner/repo` in the same list, keeping the GitHub repository name unchanged), or delist one or more packages.
   4. Open a PR to `main` following the repository's PR template.
-  5. Automated **PR Check** validates release assets, required files, and manifest rules.
-- **Automerge for already-listed authors**: if your GitHub account already has packages listed in the bazaar and the PR only adds one of your own packages or delists your own packages, it merges automatically without manual review (retried every ~30 minutes; waits if the index is rebuilding). First-time listings and maintainer changes still require manual maintainer review.
+  5. Automated **PR Check** verifies the latest release, required files, and package manifest. If a check fails, push fixes to the same PR to re-run checks (or wait for the next scheduled check if you only updated the release / `package.zip` in your package repo).
+- **Automerge for already-listed authors**: PRs from accounts with an existing listed package to add or delist their own packages usually merge automatically (may take some time after checks pass). First-time listings, maintainer changes, and submissions on behalf of others require manual review.
 
 ## Subsequent Updates & Troubleshooting
 
 - After initial listing, later updates only need a higher semver `version` in `plugin.json` and a new regular GitHub Release containing `package.zip` — no extra bazaar PR.
-- The bazaar index refreshes **hourly** via the `Stage` workflow (`siyuan-note/bazaar/actions/workflows/stage.yml`).
+- The bazaar checks for new releases periodically via the `Stage` workflow (`siyuan-note/bazaar/actions/workflows/stage.yml`); merged new packages usually appear within a few minutes.
 - If an update does not appear after a long delay, check open issues with label `stage-fail` on `siyuan-note/bazaar` or inspect the latest `Stage` workflow logs (common causes: version not bumped, missing `package.zip`, invalid manifest/image size).
 - Users on SiYuan v3.8.10+ can filter bazaar listings by compatibility and sort by first-release date; v3.8.11+ supports browsing and restoring plugin snapshots.
 
@@ -45,8 +41,8 @@ Do not describe a plugin as published if `package.zip` only exists locally.
 ## Deprecating A Bazaar Package
 
 - Deprecation is managed centrally by bazaar maintainers in `siyuan-note/bazaar/deprecated.json` — **never** declare deprecation fields in `plugin.json` (SiYuan ignores/strips them from local manifests).
-- A deprecated package stays in `plugins.txt` and remains installable/updatable, but displays a deprecation notice and optional recommended alternatives (`alternatives` in `deprecated.json`, which may cross package types such as a widget recommending a plugin).
-- Proposals must be a dedicated PR modifying only `deprecated.json`.
+- A deprecated package stays listed and remains installable, enableable, and updatable, but is no longer recommended to new users. `reason` (`default` plus optional translations) and ordered `alternatives` (may cross package types; each listed in exactly one type list) are optional; `{}` uses the standard message.
+- Proposals must be a dedicated PR modifying only `deprecated.json`; removing the entry restores normal state on the next bazaar update (do not edit `stage/*.json`).
 
 ## Release Checklist
 

@@ -38,9 +38,9 @@
     "npmVersion": "1.8.0"
   },
   "review": {
-    "pendingProseReview": true,
+    "pendingProseReview": false,
     "lastAutoUpdateAt": "2026-12-31",
-    "lastReviewedAt": "2026-12-25"
+    "lastReviewedAt": "2026-12-31"
   },
   "snapshot": {
     "path": "assets/siyuan-source",
